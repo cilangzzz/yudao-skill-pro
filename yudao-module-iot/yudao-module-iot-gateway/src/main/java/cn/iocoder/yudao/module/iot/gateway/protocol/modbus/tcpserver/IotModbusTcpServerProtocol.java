@@ -174,7 +174,7 @@ public class IotModbusTcpServerProtocol implements IotProtocol {
             // 3. 启动下行消息订阅
             IotMessageBus messageBus = SpringUtil.getBean(IotMessageBus.class);
             IotModbusTcpServerDownstreamHandler downstreamHandler = new IotModbusTcpServerDownstreamHandler(
-                    connectionManager, configCacheService, frameEncoder);
+                    connectionManager, configCacheService);
             this.downstreamSubscriber = new IotModbusTcpServerDownstreamSubscriber(
                     this, downstreamHandler, connectionManager, messageBus);
             downstreamSubscriber.start();
@@ -256,6 +256,9 @@ public class IotModbusTcpServerProtocol implements IotProtocol {
         try {
             netServer.listen().toCompletionStage().toCompletableFuture().get();
             log.info("[startTcpServer][TCP Server 启动成功, port={}]", properties.getPort());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("[startTcpServer][TCP Server 启动被中断]", e);
         } catch (Exception e) {
             throw new RuntimeException("[startTcpServer][TCP Server 启动失败]", e);
         }
