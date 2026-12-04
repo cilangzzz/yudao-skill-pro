@@ -87,7 +87,7 @@
 
 - 核心模块参考：`docs/modules/system/code-patterns.md`、`docs/modules/infra/code-patterns.md`
 - 业务模块参考：`docs/modules/mall/code-patterns.md`、`docs/modules/crm/code-patterns.md`
-- 技术模块参考：`docs/modules/bpm/code-patterns.md`、`docs/modules/ai/code-patterns.md`
+- 技术模块参考：`docs/modules/bpm/code-patterns.md`、`docs/modules/ai1/code-patterns.md`
 
 **新增模块步骤**：
 
@@ -188,7 +188,7 @@
 |-------|------|------|
 | P1 (核心) | system, infra, pay | 系统核心功能，建议优先熟悉 |
 | P2 (业务) | member, mall, crm, bpm, erp, mes, wms | 主要业务功能，使用频率高 |
-| P3 (扩展) | ai, iot, mp, report, im | 扩展业务功能，按需使用 |
+| P3 (扩展) | ai1, iot, mp, report, im | 扩展业务功能，按需使用 |
 
 ---
 

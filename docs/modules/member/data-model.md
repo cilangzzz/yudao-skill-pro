@@ -65,6 +65,7 @@ cn.iocoder.yudao.framework.mybatis.core.dataobject.BaseDO        （框架通用
 | loginIp | String | login_ip | 最后登录 IP |
 | loginDate | LocalDateTime | login_date | 最后登录时间 |
 | nickname | String | nickname | 用户昵称 |
+| introduction | String | introduction | 个人简介（varchar(500)，≤500 字符） |
 | avatar | String | avatar | 用户头像 |
 | name | String | name | 真实名字 |
 | sex | Integer | sex | 性别，枚举 SexEnum（system 模块） |

@@ -1,6 +1,6 @@
 # GoView 数据查询接口 (GoViewDataController)
 
-> 为 GoView 大屏提供数据源查询能力，支持通过 SQL 直接查询项目数据源，并提供 HTTP 查询示例接口。
+> 为 GoView 大屏提供数据源查询能力，支持通过 SQL 直接查询项目数据源（仅单条只读 SELECT），并提供 HTTP 查询示例接口。
 
 ## 接口路径前缀
 
@@ -10,15 +10,15 @@
 
 ### 1.1 使用 SQL 查询数据
 
-- **路径**: 任意 HTTP 方法（`@RequestMapping` 未限定，常用 POST） /report/go-view/data/get-by-sql
+- **路径**: POST /report/go-view/data/get-by-sql
 - **权限**: report:go-view-data:get-by-sql
-- **说明**: 接收前端传入的 SQL 语句，在项目配置的默认数据源上执行查询，返回数据维度（列名）与数据明细列表，供 GoView 大屏图表渲染。
+- **说明**: 接收前端传入的 SQL 语句，在项目配置的默认数据源上执行查询，返回数据维度（列名）与数据明细列表，供 GoView 大屏图表渲染。仅允许**单条只读 SELECT**（详见下方业务逻辑），且只支持 MySQL、MariaDB、PostgreSQL 数据库。
 
 **请求参数 (GoViewDataGetBySqlReqVO)**:
 
 | 字段 | 类型 | 必填 | 校验规则 | 说明 |
 |-----|-----|-----|---------|-----|
-| sql | String | 是 | @NotEmpty | SQL 语句，如 `SELECT * FROM user` |
+| sql | String | 是 | @NotBlank | SQL 语句，如 `SELECT * FROM user`（此前为 @NotEmpty，现已改为 @NotBlank） |
 
 **响应**: CommonResult<GoViewDataRespVO>
 
@@ -28,12 +28,17 @@
 | source | List&lt;Map&lt;String, Object&gt;&gt; | 数据明细列表，每行为「列名 -&gt; 值」的 Map |
 
 **业务逻辑** (GoViewDataServiceImpl):
-1. 通过 `jdbcTemplate.queryForRowSet(sql)` 在项目配置的默认数据源上执行传入的 SQL，获得 `SqlRowSet` 结果集
-2. 通过 `SqlRowSetMetaData` 解析结果集元数据，取全部列名数组作为数据维度 `dimensions`
-3. 逐行遍历结果集，将每一行的各列以「列名 -&gt; 值」写入 Map，追加到 `source` 明细列表（使用 LinkedList，避免数据量不确定时的扩容复制开销）
-4. 返回组装好的 GoViewDataRespVO
+1. SQL 加固校验（执行前逐项检查，任一不满足直接报错）：
+   - SQL 长度 ≤ 100000（MAX_SQL_LENGTH）
+   - 仅允许**单条** SELECT 语句：使用 Druid `WallProvider`（MySQL 用 `MySqlWallProvider`、PostgreSQL 用 `PGWallProvider`）做防火墙校验，并执行 Druid 校验后输出的 SQL
+   - 禁止注释、HINT、变量赋值（COLONEQ）及 deny 函数集合中的函数
+   - 不支持在多数据源本地事务（`@DSTransactional`）中执行，检测到直接拒绝（GO_VIEW_SQL_TRANSACTION_NOT_SUPPORTED 1_003_000_003）
+   - 按 `connection.getMetaData().getProductName()` 判断数据库类型，仅支持 MySQL、MariaDB、PostgreSQL，否则报 GO_VIEW_SQL_DB_NOT_SUPPORTED（1_003_000_002）
+2. 查询执行：MySQL/PostgreSQL 额外执行 `SET TRANSACTION READ ONLY`、`SET SQL_SELECT_LIMIT` 强化只读与行数限制；语句级 `setQueryTimeout(300)`（QUERY_TIMEOUT_SECONDS）与 `setMaxRows(100001)`（MAX_ROWS + 1），只对当前语句生效，不修改共享的 jdbcTemplate、事务管理器
+3. 通过结果集元数据解析全部列名作为数据维度 `dimensions`；逐行遍历，将每行各列以「列名 -&gt; 值」写入 Map 追加到 `source` 明细列表（使用 LinkedList）
+4. 结果超过 100000 行（MAX_ROWS）报 GO_VIEW_SQL_ROWS_EXCEED（1_003_000_004）
 
-> 补充说明（来自 Service 实现）：默认使用 jdbcTemplate 查询项目配置的数据源；如需查询其它数据源，可新建对应数据源的 jdbcTemplate 来实现。默认数据源为 MySQL 关系型数据源，数据量较大时查询可能较慢，可考虑后续改用 ClickHouse 等分析型数据库。
+> 补充说明：可读取的表、列与租户范围仍取决于本接口的菜单权限与数据库账号的权限；相关坑点见 [pitfalls.md](pitfalls.md) 2.1。
 
 ### 1.2 使用 HTTP 查询数据
 

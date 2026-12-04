@@ -108,6 +108,12 @@
 
 **解决**: 加锁读一律用框架方法并放在 `@Transactional` 内（否则锁随 auto-commit 立即释放）；`selectOneForUpdate` 的条件要能唯一定位一行，多于 1 条会抛 `TooManyResultsException`；`selectFirstOneForUpdate` 未设置排序时返回任意一条满足条件的记录，只适合「判断是否存在/加锁兜底」场景，需要确定性时显式 `orderBy`；Wrapper 不能使用 `last`、`groupBy`、`having`、参数别名（内置查询只支持实体条件、普通条件与排序）。
 
+### 5.6 事务提交后动作（员工开通通知、操作日志）已有私有 executeAfterCommit，框架现已提供等价方法
+
+**现状**: `HrmEmployeeServiceImpl` 的 `executeAfterCommit(Runnable)` 私有方法（「员工端开通通知」、批量建档操作日志两处在事务提交后执行）是本模块自写的 `TransactionSynchronization` 判断。框架 mybatis starter 现已提供等价能力 `cn.iocoder.yudao.framework.mybatis.core.util.JdbcUtils#executeAfterCommit`（有事务注册 afterCommit、无事务立即执行，ai1 模块已使用）。
+
+**注意**: 复制这套模式给 hrm 新增「提交后通知/记录」逻辑时：① 优先直接复用框架 `JdbcUtils.executeAfterCommit`，不要再复制私有实现；② afterCommit 回调抛出的异常会被 Spring 静默吞掉，回调内部需自捕获记日志，否则通知失败无感知；③ 回调中不要做查库写库的强一致操作（提交后失败无法回滚主事务），只适合通知、日志这类可补偿动作。
+
 ## 6. 状态机相关
 
 ### 6.1 月度工资表只能向前流转，且只能删除最新一张
@@ -125,6 +131,22 @@
 **原因**: `HrmPerformanceAssessmentProcessServiceImpl.initializeAssessmentStages` 在批量插入阶段前，统一校验每个阶段 `handlerEmployeeId` 对应员工 `userId` 非空，任一不满足即抛 `PERFORMANCE_STAGE_HANDLER_USER_NOT_BOUND`；评分阶段按 `plan.getReviewStages()` 的 rater 解析处理人，解析不到时权重合并到相邻阶段保证合计 100%，若全部无法解析则抛 `PERFORMANCE_REVIEW_STAGE_CONFIG_INVALID`。申诉超期由 `HrmPerformanceAppealTimeoutJob` 处理：`processAppealTimeout` 以 `selectOneForUpdate` + 状态/截止时间双重校验保证幂等，按计划配置的 `appealTimeoutAction` 自动通过或驳回。
 
 **解决**: 发起考核前确保直接上级、自评等处理人都已绑定后台账号；调整评分人配置时留意权重合并规则对最终评分权重的影响；绩效通知依赖站内信模板（见 1.2）。
+
+### 6.3 完成率指标的实际值仅在首个评分阶段录入，其余阶段冻结
+
+**问题**: 并行评分或申诉退回场景下，后期阶段提交的完成率实际值被忽略；或提交评分时抛 `1_050_600_030`（实际值必须是不小于 0 的数字）、计划保存/指标填写时抛 `1_050_600_029`（目标值必须是大于 0 的数字）。
+
+**原因**: 完成率指标（scoreType=2，`HrmPerformanceQuotaScoreTypeEnum.COMPLETION_RATE`）的得分 = min(实际值/目标值, 1) × 统一评分上限，由服务端计算（`HrmPerformanceUtils.calculateCompletionRateScore`），请求中的分数被忽略。实际值只在「按 sort、id 排序的首个评分阶段」待处理且其余评分阶段均未处理时可以录入（`HrmPerformanceUtils.isActualValueEditable`，前端通过 StageRespVO.actualValueEditable 判断）；申诉或结果审核退回后若其他阶段已有评分，实际值保持冻结，避免各阶段得分依据不一致。目标值/实际值均要求纯数字文本（不含正负号、千分位、百分号），目标值必须大于 0。
+
+**解决**: 前端在试算/提交评分时对完成率指标只传 actualValue 且仅在录入阶段开放输入，其余阶段展示服务端计算得分；模板/计划保存与员工填写指标时确保完成率指标已配置合法默认目标值（系统制定指标或不可编辑维度时模板目标值就是考核目标，缺失会在保存计划时被拦截）。
+
+### 6.4 评分阶段的激活与驳回定位按列表顺序，而不是 sort 值比较
+
+**问题**: 计划配置了相同 sort 的多个评分阶段时，提交评分后下一阶段未被激活，或驳回时定位到错误的"上一阶段"。
+
+**原因**: `finishReviewScoring` 激活下一阶段由「sort > 当前 sort 的首个未处理阶段」改为取列表中当前阶段之后的首个未处理阶段；`rejectReviewStage` 驳回定位由「sort < 当前 sort 且已完成的最后一个阶段」改为取当前阶段之前的最后一个已完成阶段。两个列表均已按 sort、编号排序，排序相同的排队阶段也能被正确激活/定位。
+
+**解决**: 升级后行为自动修复，无需处理；自行扩展评分流程时保持「评分阶段列表按 sort、id 排序」的约定，不要假设 sort 严格递增。
 
 ## 7. 错误码相关
 

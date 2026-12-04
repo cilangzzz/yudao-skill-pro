@@ -35,7 +35,7 @@
 | 邮件服务 | 邮箱账号/模板/发送 | MailAccountDO, MailTemplateDO |
 | 站内信服务 | 站内信模板/消息发送 | NotifyTemplateDO, NotifyMessageDO |
 | OAuth2 | OAuth2客户端/令牌/授权码管理 | OAuth2ClientDO, OAuth2AccessTokenDO |
-| 社交登录 | 第三方登录集成（微信、钉钉等） | SocialUserDO, SocialClientDO |
+| 社交登录 | 第三方登录集成（微信、钉钉、QQ、微博等） | SocialUserDO, SocialClientDO |
 | 日志 | 登录日志、操作日志记录 | LoginLogDO, OperateLogDO |
 
 ## API 接口索引
@@ -226,7 +226,7 @@
 | /system/notify-message/get-unread-count | GET | 获取未读站内信数量 | 已认证 |
 | /system/notice/create、/update、/delete、/delete-list | POST/PUT/DELETE | 通知公告增删改、批量删除 | system:notice:create/update/delete |
 | /system/notice/get、/page | GET | 通知公告详情、分页 | system:notice:query |
-| /system/notice/push | POST | 通过 WebSocket 推送公告 | system:notice:update |
+| /system/notice/push | POST | 通过 WebSocket / SSE 推送公告（transport 参数，默认 WEBSOCKET） | system:notice:update |
 
 ### OAuth2 (OAuth2OpenController / OAuth2ClientController / OAuth2TokenController / OAuth2UserController)
 
@@ -291,7 +291,7 @@
 | system_sms_channel | 短信渠道表 | BaseDO | signature, code, api_key |
 | system_sms_template | 短信模板表 | BaseDO | name, code, content, channel_id |
 | system_sms_log | 短信日志表 | BaseDO | mobile, template_code, send_status |
-| system_mail_account | 邮箱账号表 | BaseDO | mail, host, port |
+| system_mail_account | 邮箱账号表 | BaseDO | mail, host, port, timeout |
 | system_mail_template | 邮件模板表 | BaseDO | name, code, title, content |
 | system_oauth2_client | OAuth2客户端表 | BaseDO (@TenantIgnore) | client_id, secret, authorized_grant_types, redirect_uris |
 | system_oauth2_access_token | OAuth2访问令牌表 | TenantBaseDO | access_token, refresh_token, user_id, client_id, expires_time |
@@ -317,7 +317,7 @@
   - yudao-framework-tenant: 多租户支持
   - yudao-framework-mybatis: MyBatis增强
   - yudao-framework-redis: Redis缓存
-  - yudao-module-infra (FileApi、WebSocketSenderApi): 文件上传、WebSocket 推送
+  - yudao-module-infra (ConfigApi、WebSocketSenderApi、SseSenderApi): 参数配置读取（如用户注册开关）、WebSocket 推送、SSE 推送
 - **下游**（依赖本模块）:
   - yudao-module-member: 调用 LoginLogApi、SmsCodeApi、SocialClientApi、SocialUserApi
   - yudao-module-pay: 调用 SocialClientApi
@@ -332,17 +332,17 @@
 
 | API接口 | 方法 | 消费方 |
 |---------|------|--------|
-| PermissionApi | getUserRoleIdListByRoleIds；继承 PermissionCommonApi 的 hasAnyPermissions、hasAnyRoles、getDeptDataPermission | bpm、oa、pms、report |
+| PermissionApi | getUserRoleIdListByRoleIds、getEnabledUserRoleCodeList；继承 PermissionCommonApi 的 hasAnyPermissions、hasAnyRoles、getDeptDataPermission | bpm、oa、pms、report |
 | AdminUserApi | getUser、getUserByMobile、getUserList、getUserListByDeptIds、getUserListByPostIds、getUserListByNickname、getUserListByStatus、getUserListBySubordinate、validateUser、validateUserList | ai、ai1、bpm、crm、erp、fms、hrm、im、mes、oa、pms、wms |
 | DeptApi | getDept、getDeptList、validateDeptList、getChildDeptList、getParentDeptList | bpm、crm、fms、hrm、oa、pms |
 | PostApi | getPostList、validPostList | bpm、crm、mes |
 | RoleApi | getRole、getRoleList、validRoleList | bpm、mes |
-| DictDataApi | validateDictDataList；继承 DictDataCommonApi 的 getDictDataList | mes、oa |
+| DictDataApi | validateDictDataList、validateDictTypeExists；继承 DictDataCommonApi 的 getDictDataList | mes、oa |
 | SmsSendApi | sendSingleSmsToAdmin、sendSingleSmsToMember | bpm |
 | MailSendApi | sendSingleMailToAdmin、sendSingleMailToMember | 暂无外部模块调用（预留扩展） |
 | SmsCodeApi | sendSmsCode、useSmsCode、validateSmsCode | member |
-| SocialClientApi | getAuthorizeUrl、createWxMpJsapiSignature、getWxMaPhoneNumberInfo、getWxaQrcode、getWxaSubscribeTemplateList、sendWxaSubscribeMessage、uploadWxaOrderShippingInfo、notifyWxaOrderConfirmReceive | member、pay |
-| SocialUserApi | bindSocialUser、unbindSocialUser、getSocialUserByUserId、getSocialUserByCode | member |
+| SocialClientApi | getAuthorizeUrl、getAvailableSocialTypeList、createWxMpJsapiSignature、getWxMaPhoneNumberInfo、getWxaQrcode、getWxaSubscribeTemplateList、sendWxaSubscribeMessage、uploadWxaOrderShippingInfo、notifyWxaOrderConfirmReceive | member、pay |
+| SocialUserApi | bindSocialUser、unbindSocialUser、getSocialUserByUserId、getSocialUserByCode（含 redirectUri 回调地址参数） | member |
 | NotifyMessageSendApi | sendSingleMessageToAdmin、sendSingleMessageToMember | hrm、oa、pms |
 | LoginLogApi | createLoginLog | member |
 | OperateLogApi | getOperateLogPage | crm、hrm |

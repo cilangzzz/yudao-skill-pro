@@ -359,7 +359,7 @@ CodegenColumnSaveReqVO 字段：
 2. 若模板类型为【主子表的主表】，查询其全部子表；无子表则抛出"主表生成代码失败，原因：它没有子表"。
 3. 逐个校验每个子表的关联字段（subJoinColumnId）存在，否则抛出"子表的字段(id={})不存在"。
 4. 根据数据源 URL 解析数据库类型 DbType（MySQL/OceanBase、Oracle、达梦 DM、神通 OSCAR、PostgreSQL、人大金仓 KingbaseES、SQL Server 等），菜单 SQL 模板按 DbType 输出对应方言分支（见 3.3）。
-5. 调用 CodegenEngine 执行生成：基于 Velocity 模板引擎，使用后端模板（Controller/VO/Service/Mapper/DO/错误码等）与前端模板渲染，填充表、字段、主子表等上下文变量，输出 Map&lt;文件路径, 代码&gt;。
+5. 调用 CodegenEngine 执行生成：基于 Velocity 模板引擎，使用后端模板（Controller/VO/Service/Mapper/DO/错误码等）与前端模板渲染，填充表、字段、主子表等上下文变量（含绑定的 `codegenHelper` 模板 Helper，见 3.4），输出 Map&lt;文件路径, 代码&gt;。
 6. 转换为 CodegenPreviewRespVO 列表返回。
 
 **错误码**:
@@ -416,3 +416,15 @@ CodegenColumnSaveReqVO 字段：
 | 其它 | 不支持分支 | 仅输出提示注释，需手工改为对应数据库语法 |
 
 > 神通（OSCAR）本次新增复用 Oracle/达梦的序列分支，并额外输出「`system_menu.id` 需默认使用 `system_menu_seq` 序列」的提示注释。使用前必须先执行 `ALTER TABLE system_menu ALTER COLUMN id SET DEFAULT nextval('system_menu_seq')`，否则生成的菜单 SQL（插入时不指定主键）会失败；数据库还需以 PG 兼容模式创建、`varchar(10240)` 改为 `text`，完整步骤见 `sql/tools/README.md` 的神通章节。神通下 TEXT 字段的 JDBC 类型为 OTHER，只有在数据源 URL 解析为 `DbType.OSCAR` 时才会走自定义类型转换按 String 处理，用其它方式接入会导致导入表结构时 TEXT 列被识别为 Object 类型。
+
+### 3.4 集合（多选）字段的生成规则
+
+CodegenEngine 向 Velocity 模板绑定了 `codegenHelper`（`CodegenHelper`），承载模板中的通用判断逻辑，避免各 vm 模板分别判断导致前后端生成代码不一致。核心规则之一是「集合（多选）字段」：
+
+- **判定**：字段的 htmlType 为 `checkbox` 复选框，且 javaType 为 String / Integer / Long。
+- **DO**（`do.vm`）：javaType 保留元素类型，生成代码时派生为 `List<T>`；数据库用 varchar / text 存储 JSON 数组字符串（如 `["a","b"]`、`[1,2]`），字段加 `@TableField(typeHandler = JacksonTypeHandler.class)`，`@TableName` 开启 `autoResultMap = true`；Excel 导出用集合转换器（`JsonConvert` / `MultiDictConvert`）。
+- **Mapper**（`mapper.vm`）：查询条件生成 `jsonArrayContains`（JSON 数组包含查询），`=` 生成「包含」语义、`!=` 生成「为空或不包含」语义。
+- **VO**（`saveReqVO.vm` / `respVO.vm`）：集合字段生成 `List<T>` 与 `@NotEmpty` 校验，Excel 导入/导出按集合类型选用转换器。
+- **前端**（java/vue/vue3/vue3_admin_uniapp/vue3_vben5 各模板）：组件按需导入（避免生成未使用的 import）与多选回显。
+
+> 另注意 jakarta/javax 判定：`CodegenEngine` 的 `jakartaEnable` 按「JDK 版本 ≥ 17 且 classpath 存在 `javax.annotation.Resource`」判定，本仓库 JDK8 分支恒为 false，生成 `javax.*` 代码。

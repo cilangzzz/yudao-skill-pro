@@ -64,6 +64,14 @@ public void myWritePath(Long userId, Long friendUserId) { ... }
 
 **解决**: 敏感词校验统一走 `validateText`（仅对 `ImContentTypeEnum.TEXT` 类型消息调用）；不要在别处自建词库缓存，也不要期望增删词对全集群秒级生效——多实例部署接受最长 1 分钟收敛，或改用集中式缓存。
 
+### 2.4 词库只认后台配置：检测器构建时清空了库内置白名单（WordAllows.empty()）
+
+**问题**: 配置一个 sensitive-word 库内置白名单里的词（如「曹操」「幸运」等默认放行词），消息发送时仍被拦截；或自己仿写检测器时没清白名单，行为与消息发送入口不一致。
+
+**原因**: `ImSensitiveWordServiceImpl#loadFresh` 构建 `SensitiveWordBs` 时显式设置 `.wordAllow(WordAllows.empty())`，清空了库内置的 allow 白名单，词库只认 `im_sensitive_word` 表中启用状态的词；同时忽略大小写、全/半角、数字风格、繁简体均为库默认行为，未再显式配置。
+
+**解决**: 复用或仿写检测器时同样设置 `wordAllow(WordAllows.empty())`，否则内置白名单词会绕过已配置的敏感词。
+
 ### 2.3 CacheManager 开了 transactionAware，@CacheEvict 延迟到 afterCommit，事务内回读拿到旧值
 
 **问题**: 在 `@Transactional` 方法里先写库再调 `getXxx`（带 `@Cacheable`）做后续判断，拿到的是**修改前**的旧值；或者事务内 evict 后立刻回读，缓存里居然还有。
@@ -178,3 +186,11 @@ public void myWritePath(Long userId, Long friendUserId) { ... }
 **原因**: 手写统计 SQL 的列别名已改为 `statDate`（按天统计）与 `sizeRange`（群规模分桶），避免 `date`、`range` 等数据库保留字在部分数据库上报错。`ImStatisticsManagerServiceImpl` 已同步读取新键（`toDailyCountMap` 读 `statDate`，`getGroupSizeCountMap` 读 `sizeRange`），但 Controller 组装响应时仍映射到 VO 的 `range` / `count`，对外契约不变。
 
 **解决**: 业务侧读取 Mapper 返回的 `Map` 时使用 `statDate` / `sizeRange`；对外响应继续使用原有字段名，不要混用内外两层命名。新增统计 SQL 时同样给别名取业务名，避开数据库保留字。
+
+### 7.5 Wrapper 中比较 TypeHandler JSON 列（如 receiver_user_ids）必须显式指定 typeHandler
+
+**问题**: 增量拉取频道消息时，`receiver_user_ids` 为空数组的消息被漏掉（或比较行为异常）；或自己写 `eq`/`apply` 比较 LongListTypeHandler 字段时 SQL 报类型转换错误。
+
+**原因**: `ImChannelMessageMapper#selectListIncremental` 过滤「全员可见」消息时，空数组条件由 `.eq(receiverUserIds, Collections.emptyList())` 改为 `.apply("receiver_user_ids = {0,typeHandler=" + LongListTypeHandler.class.getName() + "}", Collections.emptyList())`——Wrapper 条件不会自动沿用字段定义上的 typeHandler，集合值必须显式指定转换器才能序列化成正确的存储格式（逗号分隔文本）。
+
+**解决**: 在 Wrapper/apply 中比较 `LongListTypeHandler` 等 JSON/集合列时，一律用 `{0,typeHandler=全限定类名}` 显式指定转换器；普通实体字段条件则不受影响。

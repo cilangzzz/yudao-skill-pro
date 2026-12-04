@@ -306,6 +306,8 @@ Wrapper 条件优先使用 `LambdaQueryWrapperX` 的方法引用（如 `eq(ImPri
 
 消费的提供方：yudao-module-system（AdminUserApi）、yudao-module-infra（WebSocketSenderApi）。模块**不使用 MQ 中间件**；`mq/consumer/friend/AdminUserProfileUpdateConsumer` 虽放在 mq 包下，实际是 Spring 事件监听器（`@TransactionalEventListener(AFTER_COMMIT) + @Async`），监听 system 模块的 `AdminUserProfileUpdateMessage` 并推送 FRIEND_INFO_UPDATED。本模块不调用 `FileApi`，文件 / 图片 URL 由客户端上传后随消息 content 提交。
 
+**WebSocket 推送通道的框架行为变更（v2026.11）**：`WebSocketSenderApi` 底层的 `AbstractWebSocketMessageSender` 改用 `WebSocketPushMessage` 载体，发送时自动补全 `eventId`、`tenantId`（取自发送时的 `TenantContextHolder`）、`timestamp`，本节点投递时按消息租户过滤会话——im 经 `ImWebSocketService` 的推送全部携带 `userType + userId` 或 `userType` 广播，正常多租户运行时行为不变；但要注意两处变化：① 指定 `sessionId` 的投递现在会校验消息租户与连接租户一致，跨租户 sessionId 投递被拒绝（防伪造）；② afterCommit / `@Async` 回调中的推送依赖租户上下文传递（框架线程池已加 `TtlRunnable` 装饰器），若自建线程池需自行保证 `TenantContextHolder` 已传递，否则 `tenantId` 为 null 会变成系统级广播。
+
 ### Service 层服务清单
 
 | 业务域 | 服务 |

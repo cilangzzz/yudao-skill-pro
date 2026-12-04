@@ -273,9 +273,13 @@
 | 1_009_002_006 | 部署流程失败，原因：BPMN 流程图中，用户任务({})的名字不存在 |
 | 1_009_002_007 | 操作流程失败，原因：你不是该流程({})的管理员 |
 | 1_009_002_008 | 部署流程失败，原因：首个任务({})的审批人不能是【审批人自选】 |
+| 1_009_002_011 | 部署流程失败，原因：审批节点({})的超时执行动作【自动跳转】仅支持仿钉钉设计器（见下方说明，本分支当前未启用） |
+| 1_009_002_012 | 部署流程失败，原因：审批节点({})的超时自动跳转配置与流程图不一致，请在仿钉钉设计器中重新保存（见下方说明，本分支当前未启用） |
 | 1_009_010_000 | 动态表单不存在 |
 | 1_009_003_000 | 流程定义的标识期望是({})，当前是({}) |
 | 1_009_003_001 | 流程定义的名字期望是({})，当前是({}) |
+
+> 说明（v2026.11 合并差异）：upstream 06d62ed5b7 在 `deployModel` / `updateSimpleModel` 中增加了审批超时【自动跳转】的部署校验（抛 1_009_002_010/011/012），本仓库同步 JDK8 兼容分支时该段校验在 `BpmModelServiceImpl` 中被合并丢弃，仅保留了错误码常量与测试用例；当前分支部署时不做该校验，只在运行时由 `BpmTaskUpdateServiceImpl.jumpTaskWhenTimeout` 重新复核 `SimpleModelUtils.isValidTimeoutJump`，不满足时静默不跳转（见 pitfalls.md 9.2/9.5）。
 
 ### 1.9 修改模型的状态
 
@@ -407,12 +411,13 @@
 | approveMethod | Integer | 多人审批方式 |
 | approveRatio | Integer | 通过比例 |
 | fieldsPermission | List\<Map\<String,String\>\> | 表单权限 |
-| buttonsSetting | List\<OperationButtonSetting\> | 操作按钮设置（id/displayName/enable） |
+| buttonsSetting | List\<OperationButtonSetting\> | 操作按钮设置（id/displayName/enable），id 为按钮类型编号并做 @InEnum(BpmOperationButtonTypeEnum) 校验（1 通过/2 拒绝/3 转办/4 委派/5 加签/6 退回/7 抄送） |
 | signEnable | Boolean | 是否需要签名 |
 | reasonRequire | Boolean | 是否填写审批意见 |
 | skipExpression | String | 跳过表达式 |
 | rejectHandler | RejectHandler | 拒绝处理（type/returnNodeId） |
-| timeoutHandler | TimeoutHandler | 超时处理（enable/type/timeDuration/maxRemindCount） |
+| returnApproveMode | Integer | 退回后的审批方式（审批节点，BpmReturnApproveModeEnum：1 重新依次审批 / 2 从当前节点审批；流程图未配置时默认 RESTART） |
+| timeoutHandler | TimeoutHandler | 超时处理（enable/type/timeDuration/maxRemindCount/jumpNodeId；jumpNodeId 为超时自动跳转的目标节点 Id，执行动作为自动跳转(AUTO_JUMP)时必填） |
 | assignStartUserHandlerType | Integer | 审批人与发起人相同时的处理类型 |
 | assignEmptyHandler | AssignEmptyHandler | 空处理策略（type/userIds） |
 | taskCreateListener / taskAssignListener / taskCompleteListener | ListenerHandler | 任务监听器（enable/path/header/body） |
@@ -454,6 +459,7 @@
 |-------|------|
 | 1_009_002_001 | 流程模型不存在 |
 | 1_009_002_007 | 操作流程失败，原因：你不是该流程({})的管理员 |
+| 1_009_002_010 | 保存流程失败，原因：审批节点({})的超时自动跳转节点无效（见 1.8 说明，本分支当前未启用） |
 
 ---
 
@@ -871,6 +877,8 @@
 ---
 
 ## 5. 用户组（BpmUserGroupController）
+
+> 内部错误码补充：`BpmUserGroupServiceImpl.validUserGroups` 在"用户组"候选人策略计算审批人（`BpmTaskCandidateGroupStrategy`）时会校验引用的用户组存在且启用，否则分别抛 1_009_011_000（用户分组不存在）/ 1_009_011_001（名字为【{}】的用户分组已被禁用），表现为流程流转失败而非 HTTP 接口报错。
 
 ### 5.1 创建用户组
 

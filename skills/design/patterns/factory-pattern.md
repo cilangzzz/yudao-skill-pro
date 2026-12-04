@@ -264,10 +264,10 @@ private <Config extends FileClientConfig> AbstractFileClient<Config> createFileC
 }
 ```
 
-### ai · AiModelFactoryImpl
+### ai1 · AiModelFactoryImpl
 
 - **目的**：按 AI 平台枚举创建并缓存 Spring AI 的 ChatModel / ImageModel / EmbeddingModel / VectorStore（ChatModel 分支覆盖 18 个平台）
-- **代码路径**：`yudao-module-ai/src/main/java/cn/iocoder/yudao/module/ai/framework/ai/core/model/AiModelFactoryImpl.java`
+- **代码路径**：`yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/framework/ai/core/model/AiModelFactoryImpl.java`
 
 ```java
 @Override

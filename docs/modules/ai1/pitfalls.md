@@ -1,173 +1,199 @@
 # 注意事项与已知坑点
 
-> 使用 ai1 模块（yudao-module-ai1-springai）时的常见问题、易踩坑点和最佳实践。本模块基于 Spring AI 1.x + 官方 MCP SDK + Milvus + Redisson Stream 自建会话流，坑点集中在「校验命名空间、流式生成、多节点缓存、向量一致性、执行类工具安全」几个主题。
->
-> 除特别说明外，源码路径均相对 `yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/`。
+> 使用 ai1 模块（yudao-module-ai1-springai）时的常见问题、易踩坑点与最佳实践。基线为 upstream v2026.11 合并后源码；除特别说明外，源码路径均相对 `yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/`。
 
-## 1. 参数校验相关
+## 1. 分支与构建
 
-### 1.1 javax 与 jakarta validation 注解混用，大量参数校验静默失效（本模块第一大坑）
+### 1.1 模块代码是 jakarta 命名空间（Boot 3 风格），在本仓库 JDK8 分支保持未启用
 
-**问题**: 部分接口的参数校验形同虚设——消息内容非空、Agent 状态非空、首页 days 的 1~30 范围、MCP config 的 @AssertTrue 校验等在运行时都不生效，但代码里明明写了注解。
+**现象**: 根 `pom.xml` 为 `2026.11-jdk8-SNAPSHOT`（Spring Boot 2.7.18 / Spring Framework 5.3.39 / javax 栈），而模块内 192 个文件全部 import `jakarta.validation` / `jakarta.servlet`，且 spring-ai 版本为 `cn.iocoder.spring-ai` 重定位 BOM `2.1.0-jdk8-preview-20261119`。模块在 `yudao-server/pom.xml` 中注释未启用。
 
-**原因**: 本仓库是 JDK8 + Spring Boot 2.7.18（根 `pom.xml`：`revision` 2026.10-jdk8-SNAPSHOT、`spring.boot.version` 2.7.18），运行时验证器是 hibernate-validator 6（javax.validation 体系）。而模块内 32 个文件 import 了 `jakarta.validation`（共 54 处：其中 `jakarta.validation.constraints` 19 个文件 40 处，另有 `jakarta.validation.Valid` 14 处；javax.validation 15 处）：Spring AI 1.x 依赖把 jakarta.validation-api 3.x 带进了编译期 classpath，所以 jakarta 注解能编译通过，但 javax 验证器根本看不到它们，校验被**静默跳过**。注意 Controller 方法参数上的 jakarta `@Valid` 同样不被 Spring MVC 5.x 识别，批量替换时需连同 `@Valid` 一起换回 javax。典型受害文件：
+**后果与解决**: 在 Boot 2.7 运行时下，VO 上的 jakarta 校验注解不会被 hibernate-validator 6（javax 体系）识别，参数校验**静默失效**（历史上旧 ai1 版本 javax/jakarta 混用即此坑，现在整模块 jakarta 化后更隐蔽）；Spring MVC 5.x 也不识别 jakarta `@Valid`。启用模块前必须确认运行分支与 Boot 3.x / jakarta 栈匹配，不要在 JDK8 分支直接取消注释上线；新增代码统一使用 jakarta 命名空间，不要引入 javax.validation。
 
-- `controller/admin/session/vo/message/Ai1SessionMessageSendReqVO.java` —— content 的 `@NotBlank`（send-stream 消息内容非空校验失效）；
-- `controller/admin/agent/vo/Ai1AgentUpdateStatusReqVO.java` —— `@NotNull`；
-- `controller/admin/home/Ai1HomeController.java` —— 类级 `@Validated` 配合方法参数 `@Min(1)/@Max(30)`，方法级校验同样走 javax ExecutableValidator，days 范围限制全部失效；
-- `controller/admin/mcp/vo/Ai1McpSaveReqVO.java` —— `@AssertTrue` 校验方法不执行。
+### 1.2 MCP starter 不能用 webflux 变体
 
-对照：`Ai1AgentSaveReqVO`、`Ai1SessionMessagePageReqVO`、`Ai1MemoryUpdateReqVO` 用的是 `javax.validation.constraints`，这些校验正常生效。同一模块两种命名空间并存，极易误判「校验到底有没有生效」。
-
-**解决**: 新增/改造 VO 与 Controller 一律使用 `javax.validation`；排查「参数没校验」类问题，第一步先检查 import 的命名空间是 javax 还是 jakarta；有条件时把存量 jakarta 注解批量替换回 javax 并逐接口复核。
+模块 pom 明确注释：项目是 SpringMVC 而非 WebFlux，引入 `spring-ai-starter-mcp-server-webflux` / `mcp-client-webflux` 会导致 SSE Server 失效。只能用 `-server-webmvc` 与 `-client`。
 
 ## 2. 会话流与 SSE 相关
 
-### 2.1 Redis Stream 必须用 Redisson 原生 RStream + StringCodec，SSE data 统一 JSON 字符串
+### 2.1 Redis Stream 必须用 Redisson 原生 RStream + StringCodec
 
-**问题**: 改用项目统一的 RedisTemplate 或 Spring Data 的 `opsForStream` 读写会话流后，字段错乱、阻塞读取抛 `ClassCastException`，甚至连接池被占满。
+`AiSessionStreamRuntime` 类注释【关键约定】：① 项目 RedisTemplate 的 JSON 序列化会破坏 Stream 字段（字段按纯字符串存取）；② Spring Data `opsForStream` 在阻塞读无数据时抛 ClassCastException，且阻塞超时会占满连接池。扩展任务流/结果流必须沿用 `redissonClient.getStream(key, StringCodec.INSTANCE)`；SSE data 统一 `JsonUtils.toJsonString` 后发送（含换行文本会被 SSE 协议按行切分导致前端错乱）。
 
-**原因**: `harness/session/Ai1SessionStreamTool.java` 类 javadoc【关键约定】3/4 写明了两条硬约束：① 项目 RedisTemplate 的 JSON 序列化会破坏 Stream 字段；② Spring Data 的 Redisson 适配层在阻塞读取无数据时抛 ClassCastException，且阻塞时长超过命令超时会占满连接池。因此 `getTaskStream/getResultStream/getStopBucket/getStopTopic` 全部用 `redissonClient.getXxx(..., StringCodec.INSTANCE)`，`tenantId/messageId/type/data` 等字段按纯字符串存取。配套约定：SSE 事件的 data 统一 `JsonUtils.toJsonString(...)` 后再 `emitter.send`（`#sendEvent`），直接发送含换行的文本会被 SSE 协议按 `data:` 行切分、首字符空格被截断，导致前端内容错乱。
+### 2.2 worker / 回调线程无登录上下文：租户用 TenantUtils.execute 还原，禁止 executeIgnore
 
-**解决**: 自定义流/桶读写必须沿用 Redisson 原生 API + StringCodec；扩展 SSE 事件时保持 data 为 JSON 字符串，由前端解析后展示。
+消费线程与 SSE 转发线程脱离 HTTP 请求，`TenantContextHolder` 无值；投递任务时存在租户才携带 tenantId，worker 用 `TenantUtils.execute` 还原（executeIgnore 关闭租户过滤会跨租户读取）。同样地，思维导图/写作等在 Flux 回调里落库的代码必须用 `TenantUtils.execute(requestLog.getTenantId())` 补租户（AiWriteServiceImpl#finishWrite），否则多租户更新失败。
 
-### 2.2 worker 与 SSE 转发线程无登录上下文，租户必须显式还原，禁止 TenantUtils.executeIgnore
+### 2.3 执行锁校验传 worker 线程编号，而非当前线程
 
-**问题**: 在生成 worker、结果流转发或失败回写代码里追加 DB 操作时，查不到数据或读到别的租户的数据。
+流式增量回调可能在 Spring AI 的模型线程执行。`AiSessionStreamRuntime#checkTaskLock` 显式接收 workerThreadId 做锁归属校验，worker 侧每步写库/写流前校验，失去执行权的旧 worker 不再写消息或结果流。自己实现「执行权校验」时，锁归属一律用发起执行时的线程编号判断，不要在回调里用 `Thread.currentThread()`。
 
-**原因**: 消费线程（`consumeLoop → handleTask → generate`）与 SSE 转发线程都脱离了 HTTP 请求，`TenantContextHolder` 无值。投递任务（`#submit`）时存在租户才把 `tenantId` 写进任务字段，`#handleTask` 用 `TenantUtils.execute(tenantId, ...)` 还原上下文；类注释【关键约定】2 明确「禁止使用 executeIgnore（关闭租户过滤会导致跨租户读取）」。`#failLostMessage` 回写时同样要用转发线程捕获的 tenantId 恢复上下文。
+### 2.4 回填先于 done；XACK 在成功路径末尾
 
-**解决**: worker/回调里的 DB 操作必须带租户上下文执行；关闭多租户部署时任务不携带 tenantId，按空租户上下文执行。任何新代码都不要图省事用 `executeIgnore` 包住对 `TenantBaseDO` 表的访问。
+数据库回填与结果流写入非同一事务，worker 可能两者之间退出：回填成功后才写 done，保证前端收到 done 时能读到完整消息；XACK 失败靠终态补偿补齐 error/done。补偿用 `updateByIdAndStatus` 条件更新（仅 GENERATING 时置 FAILED），避免覆盖 worker 已回填的终态；XACK 不能放 finally 无条件确认。
 
-### 2.3 执行锁校验必须传 worker 线程编号，而非当前线程
+### 2.5 同一会话并发发送靠行锁串行化
 
-**问题**: 停止/接管生成后，旧 worker 仍在往结果流写增量，或正常 worker 被误判失去执行权而中断，输出重复、互相覆盖。
+快速检查只是预检；真正的防重是 `touchSession` 行锁 + `createRoundMessages` 事务内复查（AiSessionMessageServiceImpl L155-181），并发时后到者由行锁保证返回 `1_040_020_101`（SESSION_MESSAGE_GENERATING）。`getSelf()` 经 SpringUtil.getBean 取代理调 createRoundMessages 解决自调用 @Transactional 失效——同类内新增事务/异步方法必须沿用 getSelf() 模式（该模式在 drama/asset、speech、music 等多个域同样存在）。
 
-**原因**: 流式生成的增量回调可能在 Spring AI 的模型线程执行，不在 worker 线程上。`Ai1SessionStreamTool#checkTaskLock`（L861-870）因此显式接收 `workerThreadId` 参数做 `lock.isHeldByThread(workerThreadId)` 校验，javadoc 写明「增量回调可能在模型线程执行，因此不能使用当前回调线程编号」；每次写库/写流前都校验，失效即抛「生成任务执行权已失效」中止旧 worker，由新持有者收尾。
+### 2.6 置空 / 清空字段必须显式 SET，不能用 updateById
 
-**解决**: 自己实现类似「执行权校验」时，锁的归属一律用发起执行时的线程编号（或显式 token）判断，不要在回调里用 `Thread.currentThread()`。
+会话换模型后置空 modelId 回退 Agent 默认，必须用 `AiSessionMapper#updateModelId` 的 LambdaUpdateWrapper 显式 SET；`updateTitleAndPinned` 显式写 pinnedTime（取消置顶清空）。MyBatis-Plus `updateById` 忽略 null 字段，无法置空。同类的还有 MCP 保存（updateForSave）、模型保存（updateForSave 把 OCR 归一 null 字段同条 UPDATE 置空）。
 
-### 2.4 数据库回填与结果流写入非同一事务，靠终态补偿兜底且绝不重新生成
+### 2.7 resume-stream 不校验消息状态，结果流过期即无法续传
 
-**问题**: worker 在「回填助手消息」与「写结果流 + XACK」之间退出后，消息状态已终态但结果流缺 done/error，前端续传连接永远不结束；或者接管方重新生成导致输出重复、工具调用重复执行。
+resume-stream 只校验消息存在、assistant 角色、会话归属。已结束的消息按结果流剩余内容重放；结果流 TTL（默认 3600s）过期后断线续传失效。前端应尽快重连或走消息列表回放。
 
-**原因**: 两步不是同一事务（`#completeTaskResult` javadoc：「数据库回填与结果流写入不是同一事务，worker 可能在两者之间退出」）。补偿逻辑集中在 `#completeTaskResult`（L833-859）：只查结果流最后一条事件，已有 done 直接返回；FAILED 且末尾非 error 时按 `getSavedNotice` 解析正文提示补写 error——人工终止（`TERMINATED_NOTICE`）只补 done 不补 error；最后补 done 使续传连接能结束。被认领（reclaimed）或结果流已存在的任务一律按中断处理（`#executeTask` 1.3 分支），只还原部分输出并标 FAILED，不重新生成。XACK 必须在全部写入成功后执行，不能放 finally 无条件确认。
+### 2.8 历史上下文只回放正文分块
 
-**解决**: 扩展生成流程时保持「先回填 DB、再写结果流、最后 XACK」的顺序与补偿入口；XACK 放在成功路径末尾；任何接管场景都走 `completeTaskResult` 补齐缺失终态，不要重跑生成。
+buildHistoryMessages 跳过 GENERATING 占位、思考与工具过程分块，按 `yudao.ai1.session.history.max-tokens`（默认 24000，CHARS_PER_TOKEN=2 估算）从最早整轮丢弃。给消息新增会影响模型的分块类型时必须同步调整此处。思考档位在会话切换模型后不适配时只降级不报错（降级为不思考）。
 
-### 2.5 会话消息的限量查询必须走 BaseMapperX.selectListLimitN，不能拼字面 LIMIT
+## 3. Agent 与长期记忆
 
-**问题**: 把会话消息查询从 MySQL 迁到 PostgreSQL / Oracle / SQL Server 后报语法错误（`LIMIT` 不被支持），或 SQL Server 下因缺 `ORDER BY` 直接报错。
+### 3.1 草稿解析不剥离代码块围栏
 
-**原因**: `dal/mysql/session/Ai1SessionMessageMapper.java` 的三处限量查询（L50-78）原先用 `QueryWrapperX.limitN` 拼字面 `LIMIT`，只有 MySQL 能跑。现统一改为 `LambdaQueryWrapperX` + `BaseMapperX.selectListLimitN(wrapper, limit)` / `selectFirstOne(wrapper)`，由 MyBatis-Plus 分页插件按执行时数据库生成 `LIMIT`（PostgreSQL）/ `FETCH FIRST`（Oracle）/ `OFFSET FETCH`（SQL Server），且不执行 COUNT 查询。三处用途分别是：构造对话上下文的历史窗口（`selectListBySessionIdAndIdLessThan`，按编号倒序取最近 N 条，见 `Ai1SessionStreamTool#generate`）、归档安全前缀的「第一条 GENERATING 消息」（`selectFirstBySessionIdsAndStatusAndIdGt`）、记忆归档水位线后的已完成消息（`selectListBySessionIdsAndStatusAndIdBetween`）。`selectListLimitN` 的边界语义：`limit=0` 直接返回空列表、负数抛 `IllegalArgumentException`（否则分页插件会当成不分页而查全表）；SQL Server 的分页语句要求 `ORDER BY`，三处当前都显式 `orderByAsc/Desc`，满足要求。
+AiAgentServiceImpl L217 注释明确「不再剥离代码块围栏」：模型输出带 ``` 围栏时 `JsonUtils.parseObject` 直接失败抛 `1_040_019_009`（AGENT_DRAFT_GENERATE_FAIL）。适配新对话模型时需确认其严格输出纯 JSON。
 
-**解决**: 新增限量查询沿用 `selectListLimitN` / `selectFirstOne` 并显式排序；不要用 `QueryWrapperX.limitN`、也不要再往 wrapper 上 `last("LIMIT ...")` 追加行数限制。
+### 3.2 记忆正文上限双处校验，可能不一致
 
-## 3. 事务与 AOP 相关
+VO 的 `@Size` 写死 2000（YudaoAiProperties.Memory.DEFAULT_MAX_LENGTH），Service 端 validateContentLength 用可配置 `yudao.ai1.memory.max-length`（AiAgentMemoryServiceImpl L193）。把配置调大到 2000 以上时仍会被 VO 校验拦截；调整上限需两处同步。
 
-### 3.1 同类内部调用 @Transactional 失效，需 getSelf() 自代理
+### 3.3 记忆水位线并发约定
 
-**问题**: 在编排链路里给同类私有流程（如 `createRoundMessages`）新加 `@Transactional` 后，事务不生效，异常时部分落库已提交。
+清空记忆的「水位线只增不减」靠 SQL CASE WHEN（AiAgentMemoryMapper#updateContentAndLastMessageIdMax）；归档写入按「编号+原水位线+原正文」条件更新（正文为空需 IS NULL 分支），影响行数=0 即放弃。无锁、极少数并发首次插入会产生重复记录（源码注释承认，读取时 selectFirstOne 取一条兜底）。人工改正文不影响水位线，删除为逻辑删除、之后由历史对话重新生成。
 
-**原因**: `service/session/Ai1SessionMessageServiceImpl.java#sendSessionMessageStream` 以 lambda 方式调用 `getSelf().createRoundMessages(...)`（L110-111，在记忆快照锁内提交），`#getSelf`（L221-226）即 `SpringUtil.getBean(getClass())`，注释「获得自身的代理对象，解决 AOP 生效问题」——同类内 `this.xxx()` 不经过代理，注解失效。
+### 3.4 权限语义两处判断，漏一处出现不一致
 
-**解决**: 新增同类内部的事务/异步方法时沿用 `getSelf()` 模式，或拆分到独立 Bean；参照 `#createRoundMessages` 的写法。
+可见性/可用性校验走 `PermissionCommonApi#hasAnyPermissions(userId,...)`（AiAgentServiceImpl L289），而 Controller 端 get-my 用 securityFrameworkService.hasPermission 判断当前登录人。修改权限模型时两处必须同步，否则出现「控制台权限用户在 get-my 看得到 systemPrompt 但 isAgentVisible 判不可见」之类不一致。
 
-## 4. 多节点部署与缓存相关
+### 3.5 预留错误码与参数覆盖
 
-### 4.1 各类运行时缓存的 evict 只作用于本节点，跨节点靠配置指纹在下次调用时生效
+`1_040_019_008`（AGENT_PRESET_QUESTION_INVALID）与 `1_040_019_010`（AGENT_USED_BY_SESSION）当前无调用点（预设问题改由 VO 的 @Size + @AssertTrue 校验）。market-page 复用 AiAgentPageReqVO 并强制 `setUserId(null)+publicStatus(true)+status(ENABLE)`，前端传这三个参数会被覆盖（AiAgentController L110）。
 
-**问题**: 修改了 Provider 地址/密钥、MCP 配置、嵌入模型或 SKILL 内容后，集群部分节点的行为迟迟不变，误以为改动没生效。
+## 4. 知识库相关
 
-**原因**: 四处运行时缓存的失效接口都只清当前 JVM：
+### 4.1 文档表继承 BaseDO 无租户列
 
-- 模型实例：`harness/llm/Ai1LlmModelFactory.java` 的 `evictByProviderId/evictByModelId`（L108-124）只对本节点两个 Guava Cache（容量 500，L51）`removeIf`。缓存 key 含配置指纹（`providerId:modelId:Objects.hash(baseUrl, apiKey, model, modelType, headers)[:sessionKey]`，L179-182），配置变化后其他节点**下一次调用即按新配置计算新 key 并重建模型**，不存在「最长 10 分钟才生效」的延迟；`CACHE_EXPIRE = 10 分钟`（L54-58）只负责回收配置变化后不再命中的旧 key；
-- MCP 客户端：`harness/mcp/Ai1McpClientTool.java` `CACHE_EXPIRE_AFTER_ACCESS = 30 分钟`（L62-66），其他节点的旧客户端（含 stdio 子进程）等闲置过期或按配置指纹（`#buildCacheKey`）自然 miss 重建；
-- 向量存储：`harness/rag/Ai1RagTool.java#evict` 注释「只作用于当前节点；其他节点在嵌入模型变更后，会因嵌入模型实例不一致自然重建」（L201-207）；
-- SKILL 快照：`harness/skill/Ai1SkillToolFactory.java` `snapshotCache` 为 JVM 内对象，靠每次使用前按「编号:更新时间」指纹校验自动重建。
+`AiKnowledgeDocumentDO` / `AiKnowledgeDocumentImageDO` 继承 BaseDO，租户隔离完全依赖经 AiKnowledgeDO 的链路校验。直接按 documentId 查文档不经过知识库时注意租户过滤缺失，禁止在管理端之外暴露「仅按 documentId」的查询。
 
-**解决**: 排查「改了配置不生效」先确认配置是否真正变更（如 apiKey 被脱敏值覆盖）与请求是否落在同一节点；模型缓存跨节点无延迟，其他节点下次请求即生效；MCP 客户端最长 30 分钟，对时效敏感的变更可重启节点或运维上保证配置变更落在单一节点验证。
+### 4.2 导入提交依赖 Redis 锁 + 自代理
 
-## 5. 长期记忆归档相关
+`AiKnowledgeDocumentServiceImpl#getSelf` 自代理使 @Transactional 的 importDocuments 生效；Redis 知识库级导入锁在事务提交后才释放。锁内流程是「判重 + 核对预期 + 入库」，批内重复只导第一份、REJECT 整批拦截。
 
-### 5.1 归档依赖「安全前缀 + 水位线 + 锁顺序」三重约定，破坏任一条都会丢消息或阻塞
+### 4.3 处理中判定带心跳超时，抢占用 CAS
 
-**问题**: 自行修改归档逻辑后出现：记忆漏消息（水位线越过未完成的回复）、归档永久卡住、或消息发送被归档阻塞。
+PARSING/PROCESSING 且 updateTime 超过 `yudao.ai1.knowledge.document-process-timeout`（默认 30 分钟）视为任务丢失，允许重试/删除；rechunk/reprocess 用 CAS markPending 抢占。直接 update 状态会绕过并发防护，必须走 `markPending + updateByIdAndProcessStatusInOrUpdateTimeLt`。
 
-**原因**: `harness/memory/Ai1MemoryArchiveTool.java` 类 javadoc【关键约定】定义了三重约定：① `#getNewMessageList` 只取「水位线之后到第一条 GENERATING 消息为止」的 SUCCESS 消息（安全前缀），否则水位线会越过尚未完成的回复；② 归档前先 `#failStaleMessages` 收尾超时且无 worker 的孤儿生成（SSE 超时 + 60s 缓冲，按 createTime 判断，锁内二次校验后标 FAILED 并写终态），否则它们永久阻塞安全前缀；③ 锁顺序固定为「归档锁 → 消息执行锁（tryLock）」，快照锁（`MEMORY_SNAPSHOT_LOCK`）只用于读取新消息且与 `createRoundMessages` 落库共用（消息在锁内提交，保证读到的已完成消息都已提交）——收尾要抢消息执行锁并读写结果流、模型调用耗时不可控，都必须放在快照锁外。另外写入前 `updateMemoryIfUnchanged` 乐观校验：记忆被人工修改则放弃本次结果（水位线不推进，这批消息下一轮重新归档，最终不丢数据只是延迟一轮）。
+### 4.4 向量模式不维护全文索引；索引删除在事务提交后执行
 
-**解决**: 扩展归档时严格保持三重约定；监控归档不要把「抢不到归档锁返回 0」当异常（`#archive` 有意跳过做削峰）；单用户归档失败不影响其他用户（`#archiveAll` 逐用户 try/catch），单次封顶 `BATCH_SIZE=100` 条。
+VECTOR 模式的新分段写入/重建只在 KEYWORD/HYBRID 且 ES 可用时执行，失败仅 warn 由索引状态与重建兜底；切换到全文/混合靠 updateKnowledgeMy 触发全量重建。分段删除/更新的向量与全文索引删除在事务提交后执行（IndexService 本类不开事务，KeywordIndexer 在 afterCommit 执行）——不要把 ES/向量库写入包进 DB 事务。
 
-## 6. Milvus / 向量相关
+### 4.5 写向量前 metadata 必须 toString
 
-### 6.1 手动构建的 MilvusVectorStore 必须显式调用 afterPropertiesSet，清理向量为最终一致
+部分 VectorStore 实现（如 Qdrant）不支持 Long 类型 metadata：knowledgeId/documentId/chunkId 必须 `toString` 后写入（writeVectors 内注释）。
 
-**问题**: ① 绕过 Spring 装配手动构建向量存储后，首次写入/检索报集合不存在；② 删除知识库/文档后 Milvus 中残留孤儿集合或旧向量，且没有任何报错。
+### 4.6 智能分段实际调用对话模型计费；召回失败一律降级
 
-**原因**: ① `harness/rag/Ai1RagTool.java#getOrCreateVectorStore` 用 `MilvusVectorStore.builder(...)` 手动构建实例，注释写明「手动构建的实例不会触发 Spring 生命周期回调，需主动初始化」——必须调用 `vectorStore.afterPropertiesSet()` 完成建集合、建索引、加载（L242-247），失败被包装为 `IllegalStateException("向量集合(xxx) 初始化失败")`。② 清理都是「尽力而为」：知识库删除时 `dropCollection` 由 `Ai1KnowledgeBaseServiceImpl#deleteKnowledgeBaseListByIds` 注册 `TransactionSynchronization.afterCommit` 才执行（L104-113，注释「外部资源无法回滚，事务提交后再执行，失败仅记录日志」），内部 catch 全部异常仅 log.warn——应用在提交后、drop 前崩溃或 Milvus 不可用会遗留孤儿集合；文档删除/更新时 `#deleteByDocumentIds`（L154-164）同样失败仅 log.warn，旧向量残留，靠重新向量化时 `#vectorize` 先 `delete(documentId)` 再 add 自愈。
+split-estimate 端点专门用于预估调用次数，文档上应提示用户会产生模型调用费用。召回测试/检索链路「任何失败都降级为保持输入顺序」（重排失败保序、混合单路失败标记 degraded），不会抛错中断；diagnostics.costMs 是同步 Map（两路并行写入）。相似度阈值只过滤向量路。
 
-**解决**: 新增向量库使用场景必须显式调 `afterPropertiesSet`；把「孤儿集合/残留向量」当已知最终一致问题，提供定期对账或手动清理入口；不要试图把 Milvus 写入包进 DB 事务。
+### 4.7 覆盖导入与图片保存的已知容忍行为
 
-## 7. MCP 相关
+覆盖导入的旧文档删除失败会保留 replaceDocumentId 以便重试（旧文档与新文档同时存在直到删除成功）；文档图片保存与 OCR 无事务，单图失败跳过仅 warn；OCR 空串表示「已识别过无文字」，null 才会重试。
 
-### 7.1 stdio 传输与 SKILL 执行类工具会在服务器上启动进程、执行命令（安全风险）
+## 5. 模型 / 供应商相关
 
-**问题**: 拥有 MCP/SKILL 管理权限的用户可以让应用服务器执行任意本地命令，多租户场景下是横向越权风险。
+### 5.1 apiKey 防覆盖已内置，但平台变更会级联
 
-**原因**: `harness/mcp/Ai1McpClientTool.java` 类注释（L45）「stdio 会在服务器上启动本地进程，与源工程行为一致，多租户不可信部署需自行评估」——`command/args/env` 由用户配置，`#buildStdioTransport` 直接启动子进程；`harness/skill/Ai1SkillToolFactory.java` 的 `buildTools` 注册 ShellTools（bash）、FileSystemTools 等，类注释同样声明「多租户不可信部署需自行评估」。隔离仅靠目录限定：物化目录名经 `#sanitize`（替换 `\` `/` 与 `..`）软防护，exec backend 只设置工作目录，对 Shell 命令本身约束有限；Shell 进程经 `Ai1SkillShellTracker` 跟踪以便终止时回收。
+`isApiKeyUnchanged`（AiCommonUtils L70）把「空值或等于原密钥脱敏值」都视为不修改——前端原样回传脱敏值不会覆盖密钥（与旧版「回传脱敏值存成废密钥」不同）。但供应商**平台变更会级联改其下所有模型的 platform**（AiModelProviderServiceImpl L124-126），且模型保存时又强制平台与供应商一致（1_040_001_018）。
 
-**解决**: `ai1:mcp:create`、SKILL 管理等权限只分配给可信管理员；不可信租户部署必须自行评估，容器级沙箱/网络限制需在模块外补充。
+### 5.2 模型 providerId 与 type 不可修改；删除有互锁
 
-### 7.2 同一 MCP 客户端的调用被 synchronized 串行化，失败不自动重试，初始化失败必须主动关闭
+providerId/type 不可改（1_040_001_010 / 1_040_001_016）；模型被 Agent（1_040_001_013）或知识库（1_040_001_015）使用时禁止删除，供应商下有模型禁止删除（1_040_000_003）。模型归一 null 字段（OCR 温度/maxTokens/输入模态、未配置思考档位）必须走 updateForSave 置空，普通 updateById 不会生效。
 
-**问题**: ① 同一 MCP 服务上一个慢工具会阻塞该服务的其它工具调用；② 工具调用失败后不会自动重跑；③ 连接初始化失败时若处理不当会泄漏 HTTP 连接或 stdio 子进程。
+### 5.3 连通问题看服务端日志，不看接口返回
 
-**原因**: ① `#callTool` 在 `synchronized (client)` 内执行（L128-129，stdio 管道不支持并发读写），代价是串行；② `McpError`（服务端 JSON-RPC 业务错误）不视为连接失效直接上抛，其他异常只按 `clientCache.asMap().remove(cacheKey, client)` 双参 remove 精确清理本次失败实例（防误删已重建的新连接），注释「不自动重跑有副作用的工具」；③ `#getOrCreateClient` 中 `client.initialize()` 抛异常的客户端尚未进入缓存，RemovalListener 不会触发，必须 catch 后主动 `closeQuietly(client)`（L247-253）。另外 `#listTools` 失败返回空列表且不写缓存——空列表是合法成功态（服务确实没有工具），下次会话可重试。
+模型验证 / 供应商连通测试失败 message 均经脱敏与限长（TEST_MESSAGE_MAX_LENGTH=300，异常只回传类名），排查需看服务端日志。拉取远程模型要求供应商已配 url（1_040_000_006）；值含 `{session}` 占位符的 Header 在探测请求中被跳过。
 
-**解决**: 对耗时敏感的 MCP 服务拆分为多个 MCP 记录以并行；扩展失败处理时保持「精确移除失败实例 + 不自动重跑」语义，不要无条件重试有副作用的工具；新建客户端的 catch 路径必须关闭资源。
+## 6. 多模态生成通用
 
-### 7.3 MCP 配置的 null 语义：切换 stdio 必须显式置 null url，清空 headers 存空集合
+### 6.1 终态只走「仍为生成中」条件更新，超时兜底时间按域不同
 
-**问题**: ① MCP 从远程 http 切回本地 stdio 后，客户端仍连旧地址；② 清空请求头保存后，旧 Authorization 等鉴权头依然生效。
+所有状态更新带 whereStatus 条件（updateByIdAndStatus / updateByIdAndStatusAndAttempt），迟到回调、迟到结果、超时 Job 互不覆盖；直接 updateById 会破坏该保证。超时兜底：图片 10 分钟、音乐 30 分钟、视频 60 分钟、PPT 30 分钟且要求期间无进展（update_time 未变化）、语音无 taskId 10 分钟 / 有 taskId 24 小时、短剧 60 分钟（AiDramaSyncJob）。
 
-**原因**: ① MyBatis-Plus `updateById` 默认忽略 null 字段，若误用会残留旧 url；而 `dal/mysql/mcp/Ai1McpMapper.java#updateForSave`（L34-37）用 `LambdaUpdateWrapper.set(mcp.getUrl() == null, Ai1McpDO::getUrl, null)` 主动置空——`Ai1McpServiceImpl#updateMcp` 必须走它。且 `Ai1McpClientTool#parseConfig` 在 config.url 缺失时会回退平铺列，残留旧值会被静默读回。② `#buildMcp`（L147-152）把 null headers 归一为空集合，空时从 config 中 `remove("headers")`，注释「空请求头统一保存为空集合，避免更新时跳过 null 后残留旧鉴权」。
+### 6.2 生成提交不用事务包远程调用；视频先校验再插记录
 
-**解决**: MCP 保存逻辑必须经 `updateForSave`；新增类似「可清空」字段时同样注意 null/空集合的保存语义，不要直接 `updateById`。
+图片/Music/Midjourney：先插记录再提交服务商，提交失败保留记录置 FAIL 供前端看原因；视频：先本地构建校验请求、不通过不插记录。新增生成域时二选一并注明，避免「远程调用在事务里长时间占连接」与「记录丢失无因可查」两类问题。
 
-## 8. SKILL 物化相关
+### 6.3 Midjourney 回调是 @PermitAll + @TenantIgnore 免登录入口
 
-### 8.1 物化失败静默降级、指纹只认 update_time、frontmatter 与管理字段是两套数据
+`/ai1/image/midjourney/notify` 仅按 taskId 匹配记录；回调归属多个 providerId（不同租户中转复用同一任务编号）时直接忽略，交给 AiMidjourneySyncJob 按密钥同步——日志「属于多个 API 密钥，忽略回调」属正常行为。
 
-**问题**: ① Agent 对话突然没有任何 SKILL 工具，但接口无任何报错；② DBA 或其他模块直改 `ai1_skill_file` 表后，本地技能目录迟迟不更新；③ 改了 SKILL 名称/描述，模型看到的技能介绍却没变。
+### 6.4 平台限制与文件上传细节
 
-**原因**: ① `harness/skill/Ai1SkillToolFactory.java#sync` 在物化异常时仅 `log.warn` 后 `return cached`（可能为 null 或旧快照，L188-191），`buildTools` 随即返回空列表——该次会话可能完全没有 SKILL/Shell 工具，排查只能查服务端 warn 日志。② 变更指纹 = 按 id 排序的「编号:更新时间」串（`#buildFingerprint`，L201-205），只感知 `ai1_skill.update_time`；`service/skill/Ai1SkillServiceImpl.java#touchSkill`（L124-126）用空对象 `updateById`，完全依赖 MyBatis-Plus MetaObjectHandler 自动填充 update_time——自动填充失效或绕过 Service 直写 `ai1_skill_file` 都不会触发重建。防护是 `#isSnapshotValid` 同时校验目录内 `.fingerprint` 文件内容，防止目录被外部清理后误用缓存。③ 创建时用管理信息初始化 SKILL.md frontmatter（`Ai1SkillFileServiceImpl#createDefaultSkillFileList` L72-92，name/description 压成单行防换行破坏 YAML），注释写明「后续面向模型的名称、描述由文件编辑器独立维护」——`updateSkill` 改表字段不同步 SKILL.md，而 SkillsTool 读取的是 SKILL.md frontmatter。
+PPT 绘图平台白名单只有 OPENAI/SILICONFLOW/ALIBABA（AiPptServiceImpl#IMAGE_PLATFORMS），且要求模型平台与密钥平台一致（1_040_012_014）；Seedream 宽高未知记 0 成功后回写，通用模型宽高必填（1_040_005_005）；上传音乐按文件内容识别 MIME（只认 audio/mpeg、audio/vnd.wave，改扩展名无效，1_040_006_010）；视频提交服务商时私有存储自动转预签名，中转/服务商需能访问该地址。
 
-**解决**: 排查「技能不生效」先看 warn 日志与物化目录；所有 SKILL 文件写路径必须走 `Ai1SkillFileService` 并调用 `touchSkill`；修改技能的模型可见名称/描述要走文件编辑接口，而不是管理表字段。另注意：多个 SKILL 物化到同一 Agent 目录时按 id 升序固定注册（L173 注释），frontmatter name 相同时由 agent-utils 首次注册规则决定生效者，排查时需检查跨 SKILL 的 name 冲突。
+### 6.5 删除生成中记录被拒绝；SSE 错误走第一帧 error
 
-## 9. 模型 / 供应商配置相关
+音乐/视频/语音删除均要求任务已结束（MUSIC_STATUS_NOT_FINISHED / VIDEO_STATUS_NOT_FINISHED / SPEECH_STATUS_NOT_FINISHED），否则同步任务会把结果写回已删除的行。思维导图/写作的模型校验失败不抛异常而是返回 Flux 错误帧（SSE 第一帧 error），前端按帧处理。图片 get-my 对非本人记录返回 success(null) 而删除【我的】抛 IMAGE_NOT_EXISTS——越权表现不一致，前端分别处理。
 
-### 9.1 apiKey 更新语义：空白 = 保持原值，但脱敏回显值回传会覆盖为脏数据
+### 6.6 PPT attempt 乐观锁
 
-**问题**: 前端把详情接口回显的脱敏密钥（如 `sk-****abcd`）原样提交保存后，下次模型调用必然鉴权失败。
+切换图片版本也会 attempt+1，前端基于旧数据并发修改收到 1_040_012_015；导出仅 SUCCESS 状态可执行；PPT 超时结算按每页是否有图，其它页都有图时回到已完成而非失败。
 
-**原因**: `service/model/Ai1ProviderServiceImpl.java#updateProvider`（L59-74）对空白 apiKey 显式 `setApiKey(null)`，借 MyBatis-Plus `updateById` 跳过 null 保持原值；而 `controller/admin/model/Ai1ProviderController.java#buildProviderRespVO`（L105-122）返回的是脱敏值（≤8 字符返回 `"****"`，否则 `StrUtil.hide` 中段打码；仅 `${...}` 变量占位符原样返回）。脱敏串非空，会被当成新密钥入库。
+## 7. 语音（ASR/OCR/TTS）
 
-**解决**: 前端交互必须把 apiKey 输入框留空表示「不修改」，禁止回显值回传；扩展 Provider 时保持「空 = 不变」语义，不要新增「空 = 清空」的分支。
+- **腾讯云长文本 TTS 是异步任务**：synthesize 返回 null 表示时限内未完成，记录保持生成中靠 taskId 续查，不能重新提交；等待时限内 fetchSpeech 故意不重复查询避免重复下载转存。异步续查依赖提交时绑定的 providerId——密钥已删除或平台已变更直接置失败（仅停用仍可查）。未部署 AiSpeechSyncJob（@TenantJob）时只能靠前端轮询 getSpeechMy 的同步兜底推进。
+- **错误信息分级脱敏**：非预期异常（网络异常等）消息可能含请求地址等敏感信息，只记日志、errorMessage 写通用提示；只有 IllegalState/IllegalArgument/ServiceException 消息经 sanitize 后才入库（speech/asr/ocr 三处各自实现，语义需保持一致）。
+- ASR/OCR 识别接口不开事务且「成功、失败都插入」：失败也是一条 status=30 记录而非抛异常，前端按 status 判断；get-my 对非本人按「不存在」处理。
+- 用户端 RespVO 不含 providerId/taskId，audioUrl 为预签名地址且生成中/失败时为 null。
 
-## 10. 首页统计相关
+## 8. 短剧相关
 
-### 10.1 统计口径与直觉不符：role/status 不区分、agentName 可为 null、原生 SQL 依赖租户插件
+### 8.1 回写必须保持「状态 + 任务编号」条件
 
-**问题**: 消息趋势把失败消息和「生成中」占位消息都计入；按 Agent 排行里出现 agentName 为空的行；统计 SQL 被搬到 Job/异步线程后跨租户。
+成片合成/镜头视频/出图的最终回写全部以「状态 + 任务编号」为条件（updateByIdAndComposeStatusAndTaskId 等，AiDramaProjectServiceImpl#executeCompose、AiDramaStoryboardServiceImpl#fetchStoryboardVideo）——被标记失败或重新提交后旧结果不再覆盖新一轮；改造回写逻辑时必须保持该条件。
 
-**原因**: `dal/mysql/home/Ai1HomeMapper.java` 三条 `@Select` 是手写原生 SQL（L23-53）：① 不带 role/status 条件，`Ai1SessionMessageRoleEnum`、`Ai1SessionMessageStatusEnum` 的状态都参与 COUNT；② 只手写 `deleted = 0`（原生 SQL 不走 MyBatis-Plus 逻辑删除拼接；用 0/1 而非 `FALSE`，避免 Oracle / SQL Server 不接受布尔字面量），且未写 tenant_id——租户隔离完全依赖 `TenantLineInnerInterceptor` 对 @Select 的自动改写，DO 均继承 TenantBaseDO；③ 按 Agent 统计仅 INNER JOIN `ai1_session` 并过滤 `c.deleted = 0`，已删除 Agent 名下的未删除消息仍计入，Controller 回填名称用 `MapUtils.findAndThen`，Agent 已删除（`getAgentMap` 查不到）时跳过，`agentName` 保持 null（`Ai1HomeMessageSummaryByAgentRespVO` 注释「Agent 已删除时为空」）。另外统计无 `@Cacheable`、无预聚合，按方言日期表达式（`castDateText`，MySQL / H2 为 `CAST(create_time AS DATE)`）分组在大消息量下可能触发临时表/filesort。
+### 8.2 越权校验统一走 validateProjectMy
 
-**解决**: 调整统计口径必须改 `Ai1HomeMapper` 的 SQL，而非枚举判断；前端需容忍 `agentName` 为空的行；把统计复用到无租户上下文的场景（定时 Job、异步线程、工具调用）前，先评估租户改写是否仍然生效。
+新增 my 接口必须复用 validateProjectMy（对「不存在」与「非本人」抛同一 `1_040_018_000` 防探测），不要 selectById 后直接用。
 
-### 10.2 统计 SQL 的方言片段由 SqlDialectUtils 生成，数据库产品未登记会直接 500
+### 8.3 @Async / 事务必须 getSelf()；循环依赖用 @Lazy
 
-**问题**: 把 ai1 模块部署到未登记的数据库（或 PostgreSQL 兼容产品）后，首页统计接口返回 500，且错误信息里只有一句「SQL 方言不支持的数据库产品：xxx」。
+Service 内异步与事务方法经 getSelf()（SpringUtil.getBean 代理）调用，同包 this 调用失效；Service 间存在循环依赖，多处用 @Lazy 注入（ProjectServiceImpl 注入 Script/Asset/Storyboard/Canvas）——新增互调不要改成构造器注入。
 
-**原因**: `Ai1HomeMapper` 的按天统计用 `${@cn.iocoder.yudao.framework.mybatis.core.util.SqlDialectUtils@castDateText('create_time')}`、总量统计用 `${@...SqlDialectUtils@fromDual()}` 生成方言片段（运行期按 JDBC 元数据识别产品名：MySQL / H2 → `CAST(... AS DATE)`，PostgreSQL / Oracle → `TO_CHAR(...)`，SQL Server → `CONVERT(...)`；Oracle 顶层汇总补 `FROM DUAL`）。`SqlDialectUtils.resolveDialect` 识别不到产品名时抛 `IllegalStateException("SQL 方言不支持的数据库产品：" + productName)`（SqlDialectUtils L912-960），异常向上抛出表现为 500。此外 `${}` 是 MyBatis 字符串替换，静态方法参数只能传代码中固定并通过 `checkColumn` 白名单校验的列名（L967-971）；业务值必须继续用 `#{}` 绑定，否则引入 SQL 注入风险。
+### 8.4 幂等与结果治理
 
-**解决**: 部署到新数据库前确认产品名在 `SqlDialectUtils` 支持列表内；复制统计 SQL 时保持 `${}` 只包裹方言表达式、`#{}` 绑定全部业务参数，不要把业务值拼进 `${}`。
+镜头视频提交 requestId + parametersHash 幂等：同号同参直接返回、同号异参抛 1_040_018_035；结果未知（超时/5xx）保持待处理由用户 resolve/confirm-fail 接管——导入视频/素材渲染会把镜头 taskId 置空串，使旧提交不能再接管。
+
+### 8.5 剧本变更即拒绝生成
+
+剧本修改后项目置 SCRIPT_CHANGED，生成视频/关键帧/批量提交全部拒绝（1_040_018_027）；市场接口与我的项目分页里镜头数只统计当前剧本版本分镜，历史版本分镜保留不展示。
+
+### 8.6 流式串行与批量生成的边界
+
+chatTasks（按项目串行）与 createTasks（按用户去重）是**内存 Map**，仅单机生效，多实例部署不跨实例。逐场拆分分镜无跨任务检查点：任一场模型调用/解析失败整体失败，重试全部重新规划；sceneNumber 以切分场次为准，不信任模型返回。关键帧可用性靠 sourceHash（提示词+参考图+道具版本的 SHA-256）判断，批量生成跳过输入未变的镜头；一键补齐图片只覆盖形象/场景/道具三类，不含镜头关键帧。
+
+## 9. 用量与请求日志
+
+- **查询结束时间必须截到微秒**：MySQL 绑定 23:59:59.999999999 会四舍五入到次日 0 点，导致上一周期多算（AiUsageServiceImpl L253-255）。
+- **用量明细是内存分组+排序+分页**：大时间范围可能拉取大量分组；pageSize=-1 返回全部；趋势补零上限 1000 点，超出只返回有数据的时间点，前端画图需处理稀疏轴。
+- **缓存命中率口径**：分子分母来自同一覆盖集合（用量完整且 cache_read ∈ [0, input]），不是单条命中率的平均；无覆盖请求时为 null。AiRequestLogRespVO 不暴露 cacheReadInputTokens，缓存命中指标只能从 /ai1/usage 聚合接口拿。
+- **采集并发安全**：流式 chunk 在 Reactor 线程回调，与取消/收尾并发按 `synchronized(createReqDTO)` 单请求加锁（AiRequestLogServiceImpl#setCreateReqDTO）；落库前 errorMessage 与 responseMetadata 统一脱敏（AiSanitizerUtils）。
+
+## 10. 通用工程约定
+
+### 10.1 限量查询用 selectListLimitN，不拼字面 LIMIT
+
+`BaseMapperX.selectListLimitN(wrapper, limit)` / `selectFirstOne(wrapper)` 由分页插件按数据库生成 LIMIT/FETCH FIRST/OFFSET FETCH，不执行 COUNT；`limit=0` 返回空、负数抛 IllegalArgumentException。会话消息、短剧、音乐、语音、视频等 Mapper 的限量查询均已使用；新增不要用 `QueryWrapperX.limitN` 或 `last("LIMIT ...")`，且显式排序（SQL Server 要求 ORDER BY）。原生统计 SQL（AiUsageMapper 等）须手写 `deleted = 0` 并依赖租户插件自动改写 tenant 条件；方言片段由 SqlDialectUtils 生成（`${}` 只包方言表达式，业务值一律 `#{}`），未登记的数据库产品直接抛异常。
+
+### 10.2 个人端接口普遍无 @PreAuthorize
+
+会话/知识库文档分段/短剧/多模态创作等「我的」端点仅登录校验，防越权靠 Service 归属校验；管理端权限标识为 `ai1:{域}:{query|update|delete|...}`。新增个人端接口必须显式做归属校验，不要默认 Spring Security 已隔离。知识库域 33 个端点仅 2 个带 @PreAuthorize（控制台 page/update-public-status）。
+
+### 10.3 错误码段速查（ErrorCodeConstants）
+
+供应商 1_040_000、模型 1_040_001、绘画 1_040_005、音乐 1_040_006、写作 1_040_007、思维导图 1_040_008、知识库 1_040_009（工具 1_040_010、工作流 1_040_011、PPT 1_040_012、语音 1_040_013、OCR 1_040_014、技能 1_040_015、ASR 1_040_016、视频 1_040_017、短剧 1_040_018、Agent 1_040_019、会话 1_040_020、MCP 1_040_021、长期记忆 1_040_022、跨域归属（SKILL/KNOWLEDGE/MCP NOT_OWNER、USED_BY_AGENT）1_040_023、用量 1_040_024）。旧文档引用的 `1_041_xxx` 段全部失效。
+
+### 10.4 已删除能力勿再引用
+
+旧版 harness 编排层（Ai1LlmChatTool / Ai1SessionStreamTool / Ai1SkillToolFactory 物化 / Ai1RagTool / Ai1McpClientTool）、controller/admin/home 首页统计包（Ai1HomeController / Ai1HomeMapper）已不存在：首页统计由用量域 `/ai1/usage` 取代；SKILL 改为 read_skill 工具回调（AiSkillToolProvider + AiSkillToolCallback，不再落盘物化到本地沙箱）；MCP 客户端逻辑并入 AiMcpToolProvider + AiMcpService#callMcpTool。对应旧文档 api-home.md 已删除、api-memory.md 已并入 api-agent.md。

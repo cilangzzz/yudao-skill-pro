@@ -406,7 +406,7 @@ items（ErpFinancePaymentRespVO.Item）：
 | accountId | Long | 否 | | 结算账户编号 |
 | status | Integer | 否 | | 付款状态 |
 | remark | String | 否 | | 备注 |
-| bizNo | String | 否 | | 业务编号 |
+| bizNo | String | 否 | | 业务编号（按关联单号模糊匹配；空白字符串不会触发对明细表的 left join，v2026.11 修复：此前 bizNo="" 会走 join + 空值等值条件导致搜索结果异常） |
 
 **响应**: CommonResult&lt;PageResult&lt;ErpFinancePaymentRespVO&gt;&gt;，结构同 2.5。
 
@@ -424,7 +424,7 @@ items（ErpFinancePaymentRespVO.Item）：
 
 **请求参数 (ErpFinancePaymentPageReqVO)**: 同 2.6（内部强制 pageSize 为不分页）。
 
-**响应**: 二进制文件流（Excel），无 CommonResult 包装。
+**响应**: 二进制文件流（Excel），无 CommonResult 包装。导出列来自 ErpFinancePaymentRespVO 的 @ExcelProperty 注解，共 12 列：付款单号、状态（经 DictConvert 按 erp_audit_status 字典转换）、付款时间、财务人员、供应商、付款账户、合计付款、优惠金额、实际付款、备注、创建人、创建时间（v2026.11 补齐，此前导出为空列）。
 
 **业务逻辑**:
 1. 将 pageSize 置为 PAGE_SIZE_NONE（不分页）。
@@ -645,7 +645,7 @@ items（ErpFinanceReceiptRespVO.Item）：
 | accountId | Long | 否 | | 收款账户编号 |
 | status | Integer | 否 | | 收款状态 |
 | remark | String | 否 | | 备注 |
-| bizNo | String | 否 | | 业务编号 |
+| bizNo | String | 否 | | 业务编号（按关联单号模糊匹配；空白字符串不会触发对明细表的 left join，v2026.11 修复，同付款单） |
 
 **响应**: CommonResult&lt;PageResult&lt;ErpFinanceReceiptRespVO&gt;&gt;，结构同 3.5。
 
@@ -663,7 +663,7 @@ items（ErpFinanceReceiptRespVO.Item）：
 
 **请求参数 (ErpFinanceReceiptPageReqVO)**: 同 3.6（内部强制 pageSize 为不分页）。
 
-**响应**: 二进制文件流（Excel），无 CommonResult 包装。
+**响应**: 二进制文件流（Excel），无 CommonResult 包装。导出列来自 ErpFinanceReceiptRespVO 的 @ExcelProperty 注解，共 12 列：收款单号、状态（经 DictConvert 按 erp_audit_status 字典转换）、收款时间、财务人员、客户、收款账户、合计收款、优惠金额、实际收款、备注、创建人、创建时间（v2026.11 补齐，此前导出为空列）。
 
 **业务逻辑**:
 1. 将 pageSize 置为 PAGE_SIZE_NONE（不分页）。

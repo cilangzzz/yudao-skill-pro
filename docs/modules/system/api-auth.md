@@ -189,7 +189,7 @@
 **响应**: CommonResult&lt;AuthLoginRespVO&gt;（字段同 1.1）
 
 **业务逻辑**:
-1. 调用 SmsCodeApi.useSmsCode 校验并核销短信验证码（场景：ADMIN_MEMBER_LOGIN，携带客户端 IP）。
+1. 调用 SmsCodeApi.useSmsCode 校验并核销短信验证码（场景：ADMIN_MEMBER_LOGIN，携带客户端 IP）。校验只针对该手机号该场景的最新一条验证码，且每次校验先经 Redis 预占一次校验次数（默认上限 5 次，错误保留、正确归还），超限后验证码作废须重新获取；核销为按未使用条件原子认领，并发使用同一验证码只有一个请求成功。
 2. 按手机号查询管理员用户，不存在抛出 USER_NOT_EXISTS。
 3. 登录成功收尾（createTokenAfterLoginSuccess）：统一校验用户状态（禁用抛 AUTH_LOGIN_USER_DISABLED）、记录 LOGIN_MOBILE 成功登录日志并更新最后登录 IP、创建 OAuth2 访问令牌并返回。
 
@@ -199,9 +199,10 @@
 |-------|------|
 | 1_002_000_001 | 登录失败，账号被禁用 |
 | 1_002_003_003 | 用户不存在 |
-| 1_002_014_000 | 验证码不存在 |
+| 1_002_014_000 | 验证码不存在（含 code 不匹配的情况） |
 | 1_002_014_001 | 验证码已过期 |
-| 1_002_014_002 | 验证码已使用 |
+| 1_002_014_002 | 验证码已使用（并发核销失败时同样抛出） |
+| 1_002_014_006 | 验证码错误次数过多，请重新获取 |
 
 ### 1.7 发送手机验证码
 
@@ -222,7 +223,7 @@
 **业务逻辑**:
 1. 若 scene 为 ADMIN_MEMBER_RESET_PASSWORD（重置密码），先校验图形验证码，失败抛出 AUTH_REGISTER_CAPTCHA_CODE_ERROR。
 2. 校验手机号对应的用户是否存在，不存在抛出 AUTH_MOBILE_NOT_EXISTS。
-3. 调用 SmsCodeApi.sendSmsCode 发送验证码，携带客户端 IP。
+3. 调用 SmsCodeApi.sendSmsCode 发送验证码，携带客户端 IP。发送前做多级频控：① 发送间隔按手机号 + 场景校验（不同场景互不拦截）；② 当日发送上限按手机号跨场景累计（防切换场景绕过）；③ IP 维度按自然日（默认 20）与自然小时（默认 10）跨手机号限流，Lua 脚本原子预占，小时超限时归还已占用的当日额度。
 
 **错误码**:
 
@@ -232,6 +233,8 @@
 | 1_002_000_008 | 验证码不正确，原因：{} |
 | 1_002_014_004 | 超过每日短信发送数量 |
 | 1_002_014_005 | 短信发送过于频繁 |
+| 1_002_014_007 | 超过当前 IP 每日短信发送数量 |
+| 1_002_014_008 | 超过当前 IP 每小时短信发送数量 |
 
 ### 1.8 重置密码
 
@@ -259,9 +262,10 @@
 | 错误码 | 说明 |
 |-------|------|
 | 1_002_003_010 | 该手机号尚未注册 |
-| 1_002_014_000 | 验证码不存在 |
+| 1_002_014_000 | 验证码不存在（含 code 不匹配的情况） |
 | 1_002_014_001 | 验证码已过期 |
-| 1_002_014_002 | 验证码已使用 |
+| 1_002_014_002 | 验证码已使用（并发核销失败时同样抛出） |
+| 1_002_014_006 | 验证码错误次数过多，请重新获取 |
 
 ### 1.9 社交授权的跳转
 
@@ -279,7 +283,7 @@
 **响应**: CommonResult&lt;String&gt;（社交平台的授权跳转 URL）
 
 **业务逻辑**:
-1. 调用 SocialClientService.getAuthorizeUrl(type, UserTypeEnum.ADMIN, redirectUri) 生成管理后台用户类型的社交授权地址并返回。
+1. 调用 SocialClientService.getAuthorizeUrl(type, UserTypeEnum.ADMIN, redirectUri) 生成管理后台用户类型的社交授权地址并返回。回调地址在构造 AuthRequest 时直接写入，后续换取令牌必须使用同一个地址。配置不完整的平台（无 yaml 全局配置且无启用的社交应用）会抛出 1_002_018_000「社交授权失败，原因是：社交平台未配置」。
 
 **错误码**:
 
@@ -305,7 +309,7 @@
 **响应**: CommonResult&lt;AuthLoginRespVO&gt;（字段同 1.1）
 
 **业务逻辑**:
-1. 调用 socialUserService.getSocialUserByCode 以 code 换取社交用户信息；社交用户不存在或未绑定用户时抛出 AUTH_THIRD_LOGIN_NOT_BIND。
+1. 调用 socialUserService.getSocialUserByCode 以 code 换取社交用户信息（管理端登录/绑定不传 redirectUri，使用配置中的回调地址）；社交用户不存在或未绑定用户时抛出 AUTH_THIRD_LOGIN_NOT_BIND。
 2. 按绑定的 userId 查询管理员用户，不存在抛出 USER_NOT_EXISTS。
 3. 登录成功收尾（createTokenAfterLoginSuccess）：校验用户状态（禁用抛 AUTH_LOGIN_USER_DISABLED）、记录 LOGIN_SOCIAL 成功登录日志并更新最后登录 IP、创建 OAuth2 访问令牌并返回。
 

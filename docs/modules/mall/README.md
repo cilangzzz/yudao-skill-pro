@@ -45,7 +45,7 @@
 
 ## API 接口索引
 
-> Admin 端共 **40 个 Controller、217 个端点**，超过 120，按域分节给出控制器级摘要；另有 `controller/app` 下 33 个 App 端 Controller（99 个端点）不在本文档范围内，例外：App 端独立的购物车域见 [api-cart.md](api-cart.md)（AppCartController，7 个端点）。端点明细见各 `api-{key}.md`。
+> Admin 端共 **40 个 Controller、217 个端点**，超过 120，按域分节给出控制器级摘要；另有 `controller/app` 下 33 个 App 端 Controller（103 个端点）不在本文档范围内，例外：App 端独立的购物车域见 [api-cart.md](api-cart.md)（AppCartController，7 个端点）。端点明细见各 `api-{key}.md`。
 
 ### 商品中心（product 子模块，41 端点）
 

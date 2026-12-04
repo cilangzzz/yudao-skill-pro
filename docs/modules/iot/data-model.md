@@ -2,11 +2,11 @@
 
 > iot 模块的核心数据模型，包括 DO、DTO、VO 及其之间的关系。
 
-iot 模块采用 **biz/core/gateway 三子模块 + MySQL/时序库（TDengine 或 IoTDB）双存储**架构：
+iot 模块采用 **biz/core/gateway 三子模块 + MySQL/时序库（TDengine、IoTDB 或 QuestDB）双存储**架构：
 
-- **MySQL**：存储业务配置数据（产品、设备、物模型、设备影子、OTA、规则、告警），DO 位于 `yudao-module-iot-biz` 的 `dal/dataobject` 下，Mapper 位于 `dal/mysql` 下；
-- **时序库**：存储时序数据（设备消息日志、设备属性历史值），由 `yudao.iot.storage.type` 二选一：`tdengine`（默认，Mapper 位于 `dal/tdengine`，超级表由应用启动时自动创建）或 `iotdb`（`dal/iotdb`，DAO 通过 `@ConditionalOnProperty` 装配）；两种实现的 DO 均无 `@TableName`，统一由 `dal/storage` 下的 DAO 接口抽象；
-- **Redis**：存储设备属性的"最新值"缓存（`IotDevicePropertyDO`，由 `DevicePropertyRedisDAO` 读写）、设备影子读缓存（`DeviceShadowRedisDAO`，TTL 60s）与网关协议实例存活标记（`iot:gateway_server:{serverId}`）。
+- **MySQL**：存储业务配置数据（产品、设备、物模型、设备影子、OTA、规则、告警、Modbus/OPC UA 配置），DO 位于 `yudao-module-iot-biz` 的 `dal/dataobject` 下，Mapper 位于 `dal/mysql` 下；
+- **时序库**：存储时序数据（设备消息日志、设备属性历史值），由 `yudao.iot.storage.type` 三选一：`tdengine`（默认，Mapper 位于 `dal/tdengine`，超级表由应用启动时自动创建）、`iotdb`（`dal/iotdb`，DAO 通过 `@ConditionalOnProperty` 装配）或 `questdb`（`dal/questdb`，PostgreSQL 驱动经 PGWire 访问，`framework/questdb` 提供 `@QuestDBDS` 注解与工具类）；三种实现的 DO 均无 `@TableName`，统一由 `dal/storage` 下的 DAO 接口抽象；
+- **Redis**：存储设备属性的"最新值"缓存（`IotDevicePropertyDO`，由 `DevicePropertyRedisDAO` 读写，补传消息用 `putAllIfLater` 只增不减写入）、设备最后上报时间（`DeviceReportTimeRedisDAO`，补传消息用 `updateIfLater`）、设备影子读缓存（`DeviceShadowRedisDAO`，TTL 60s）与网关协议实例存活标记（`iot:gateway_server:{serverId}`）。
 
 ## 1. 实体继承体系
 
@@ -19,6 +19,10 @@ BaseDO（通用审计字段：creator 创建者、createTime 创建时间、upda
 │   ├── IotDeviceShadowDO           （iot_device_shadow        设备影子）
 │   ├── IotDeviceModbusConfigDO     （iot_device_modbus_config 设备 Modbus 连接配置）
 │   ├── IotDeviceModbusPointDO      （iot_device_modbus_point  设备 Modbus 点位配置）
+│   ├── IotDeviceOpcUaConfigDO      （iot_device_opc_ua_config 设备 OPC UA 连接配置）
+│   ├── IotDeviceOpcUaPointDO       （iot_device_opc_ua_point  设备 OPC UA 点位配置）
+│   ├── IotOpcUaServerConfigDO      （iot_opc_ua_server_config OPC UA Server 配置）
+│   ├── IotOpcUaServerNodeDO        （iot_opc_ua_server_node   OPC UA Server 节点）
 │   └── IotSceneRuleDO              （iot_scene_rule           场景联动规则）
 │
 ├── IotDeviceGroupDO                （iot_device_group         设备分组）
@@ -40,7 +44,7 @@ BaseDO（通用审计字段：creator 创建者、createTime 创建时间、upda
 
 **使用规则**：
 
-- **TenantBaseDO**：业务数据归属租户、需要多租户隔离的表使用，目前 6 张：`iot_device`、`iot_product`、`iot_device_shadow`、`iot_device_modbus_config`、`iot_device_modbus_point`、`iot_scene_rule`；
+- **TenantBaseDO**：业务数据归属租户、需要多租户隔离的表使用，目前 10 张：`iot_device`、`iot_product`、`iot_device_shadow`、`iot_device_modbus_config`、`iot_device_modbus_point`、`iot_device_opc_ua_config`、`iot_device_opc_ua_point`、`iot_opc_ua_server_config`、`iot_opc_ua_server_node`、`iot_scene_rule`；
 - **BaseDO**：平台级/全局共享的配置数据（产品分类、设备分组、物模型、OTA、规则引擎、告警等）使用，仅含审计与逻辑删除字段；
 - **无基类**：时序库 / Redis 存储的 DO 不继承 MyBatis-Plus 基类，租户字段（`tenantId`）在 `IotDeviceMessageDO` 中以普通列形式冗余存储，`IotDevicePropertyDO` 则完全由设备维度 Key 隔离。
 
@@ -105,7 +109,7 @@ BaseDO（通用审计字段：creator 创建者、createTime 创建时间、upda
 **继承**: BaseDO
 **索引**: `(product_id, identifier)` 逻辑唯一（一个产品的每个属性/事件/服务对应一条记录，标识符重复由 Service 校验）；每个产品与物模型是"一对多"关系。
 
-### 2.2 设备聚合（设备 / 分组 / Modbus 配置）
+### 2.2 设备聚合（设备 / 分组 / Modbus 配置 / OPC UA 配置）
 
 #### IotDeviceDO (iot_device)
 
@@ -187,6 +191,77 @@ BaseDO（通用审计字段：creator 创建者、createTime 创建时间、upda
 **继承**: TenantBaseDO
 **索引**: `(device_id, thing_model_id)` 逻辑唯一（设备 + 物模型属性对应一个采集点位）。
 
+#### IotDeviceOpcUaConfigDO (iot_device_opc_ua_config)
+
+设备 OPC UA 连接配置：网关作为 OPC UA Client 连接上游服务端的连接参数。**不保存口令**：用户名认证只保存凭据别名，账号、口令写在网关本地配置里。
+
+| 字段 | 类型 | 数据库列 | 说明 |
+|-----|------|--------|------|
+| id | Long | id | 主键，自增 |
+| deviceId | Long | device_id | 设备编号，关联 IotDeviceDO；未删除的记录中唯一（应用层校验） |
+| endpointUrl | String | endpoint_url | 端点地址，例如 opc.tcp://192.168.1.10:4840 |
+| securityPolicy | String | security_policy | 安全策略，保存 OPC UA 规范的策略名（与 Milo SecurityPolicy 枚举名一致，不用 int 枚举） |
+| securityMode | String | security_mode | 安全模式，保存 OPC UA 规范的 MessageSecurityMode 名称 |
+| authType | Integer | auth_type | 认证方式，枚举 IotOpcUaAuthTypeEnum（1 匿名 / 2 用户名，只支持用户名） |
+| credentialAlias | String | credential_alias | 凭据别名：用户名认证时使用，对应网关本地配置的 credentials |
+| timeout | Integer | timeout | 请求超时时间，单位：毫秒 |
+| retryInterval | Integer | retry_interval | 重试间隔，单位：毫秒 |
+| status | Integer | status | 状态，枚举 CommonStatusEnum |
+
+**继承**: TenantBaseDO
+**索引**: `device_id` 逻辑一对一（每台设备一份连接配置）。
+
+#### IotDeviceOpcUaPointDO (iot_device_opc_ua_point)
+
+设备 OPC UA 点位配置：不冗余属性标识符/名称，查询时关联物模型；物模型改名后无需同步。
+
+| 字段 | 类型 | 数据库列 | 说明 |
+|-----|------|--------|------|
+| id | Long | id | 主键，自增 |
+| deviceId | Long | device_id | 设备编号，关联 IotDeviceDO |
+| thingModelId | Long | thing_model_id | 物模型属性编号，关联 IotThingModelDO；同一设备未删除的记录中唯一（应用层校验） |
+| nodeId | String | node_id | NodeId，例如 nsu=urn:example;s=Temperature、ns=2;i=1001 |
+| collectMode | Integer | collect_mode | 采集方式，枚举 IotOpcUaCollectModeEnum（1 轮询 / 2 订阅） |
+| collectInterval | Integer | collect_interval | 采集间隔，单位：毫秒（轮询周期，或订阅的发布、采样间隔） |
+| writable | Boolean | writable | 是否可写：默认 false；为 true 时才允许 thing.property.set 写入该节点的 Value（物模型属性还需要为读写） |
+| status | Integer | status | 状态，枚举 CommonStatusEnum |
+
+**继承**: TenantBaseDO
+**索引**: `(device_id, thing_model_id)` 逻辑唯一（应用层校验）。
+
+#### IotOpcUaServerConfigDO (iot_opc_ua_server_config)
+
+OPC UA Server 配置（北向只读数据服务）：网关把设备属性以只读节点暴露给上位机（SCADA 等）。每份配置属于一个租户，上位机使用凭据别名对应的账号登录后只能看到该配置下的节点。
+
+| 字段 | 类型 | 数据库列 | 说明 |
+|-----|------|--------|------|
+| id | Long | id | 主键，自增 |
+| name | String | name | 配置名称：也作为 OPC UA 地址空间中的文件夹名称 |
+| credentialAlias | String | credential_alias | 凭据别名：对应网关本地配置的 credentials；未删除的记录中全局唯一（跨租户，应用层校验） |
+| maxSessions | Integer | max_sessions | 最大会话数（该凭据同时建立的会话上限） |
+| maxSubscriptionsPerSession | Integer | max_subscriptions_per_session | 每个会话的最大订阅数 |
+| maxMonitoredItemsPerSession | Integer | max_monitored_items_per_session | 每个会话的最大 MonitoredItem 数 |
+| status | Integer | status | 状态，枚举 CommonStatusEnum |
+
+**继承**: TenantBaseDO
+**索引**: `credential_alias` 逻辑唯一（跨租户，应用层校验）。
+
+#### IotOpcUaServerNodeDO (iot_opc_ua_server_node)
+
+OPC UA Server 节点：一个节点对应一个设备的一个物模型属性，只读（上位机可以 Read、订阅 MonitoredItem，写入一律拒绝）。
+
+| 字段 | 类型 | 数据库列 | 说明 |
+|-----|------|--------|------|
+| id | Long | id | 主键，自增 |
+| configId | Long | config_id | 配置编号，关联 IotOpcUaServerConfigDO |
+| deviceId | Long | device_id | 设备编号，关联 IotDeviceDO |
+| thingModelId | Long | thing_model_id | 物模型编号（设备所属产品的属性），关联 IotThingModelDO；不冗余标识符，网关配置接口按关联结果下发 |
+| browseName | String | browse_name | 浏览名称：同一配置下唯一，网关据此生成 NodeId（ns=服务端命名空间;s=配置编号/浏览名称） |
+| status | Integer | status | 状态，枚举 CommonStatusEnum |
+
+**继承**: TenantBaseDO
+**索引**: `(config_id, browse_name)`、`(config_id, device_id, thing_model_id)` 逻辑唯一（应用层校验）。
+
 #### IotDeviceShadowDO (iot_device_shadow)
 
 设备影子：DB 为权威数据源（写入、版本校验、开关都读 DB），Redis 仅作 60s 读缓存。desired、reported 各自最多 128 个属性；version 为乐观锁，更新按 version 条件重试 3 次；version=-1 表示清空影子。
@@ -210,17 +285,20 @@ BaseDO（通用审计字段：creator 创建者、createTime 创建时间、upda
 
 ### 2.3 设备消息与属性（时序库 / Redis 存储）
 
-#### IotDeviceMessageDO (时序库：TDengine 超级表 / IoTDB 表 device_message)
+#### IotDeviceMessageDO (时序库：TDengine 超级表 / IoTDB 表 / QuestDB 表 device_message)
 
-设备消息日志，存储在时序库（由 `yudao.iot.storage.type` 选择 TDengine 或 IoTDB）：
+设备消息日志，存储在时序库（由 `yudao.iot.storage.type` 选择 TDengine、IoTDB 或 QuestDB）：
 
 - **TDengine**：超级表 `device_message`，按设备自动建子表 `device_message_{deviceId}`，`device_id` 为 TAG。应用启动时由 `IotStorageInitRunner` 调用 `IotDeviceMessageTDengineDAO#initialize` 创建（`CREATE STABLE IF NOT EXISTS`）。
 - **IoTDB（表模型）**：一张全局表 `device_message`，身份为 `(device_id, time)`；`device_id` 为唯一 TAG，其余列为 FIELD；`IotDeviceMessageIoTDBDAO#initialize` 在表不存在时创建，并校验列结构（不兼容时抛出异常要求人工处理，不自动改表）。
+- **QuestDB**：表 `device_message`，消息身份 `(device_id, ts, id)` 与 TDengine 一致，由 `DEDUP UPSERT KEYS` 保证整行替换；按 `ts DESC, id DESC` 排序。经 PostgreSQL 驱动走 PGWire 访问。
+
+> 补传消息（网关离线暂存 spool）的日志时间 `ts` 取网关接收时刻（spoolTime，不晚于当前时间），而非补传落库时刻。三种后端的消息身份语义差异见 `IotDeviceMessageDAO` 接口注释。
 
 | 字段 | 类型 | 列（TDengine / IoTDB） | 说明 |
 |-----|------|------------|------|
 | ts | Long | ts TIMESTAMP / time | 存储时间戳（主时间轴） |
-| id | String | id NCHAR(50) / id STRING | 消息编号 |
+| id | String | id VARCHAR(50) COMPOSITE KEY / id STRING | 消息编号 |
 | reportTime | Long | report_time TIMESTAMP / report_time STRING | 上报时间戳 |
 | deviceId | Long | device_id BIGINT（TAG）/ device_id STRING（TAG） | 设备编号，关联 IotDeviceDO，子表/身份维度 |
 | tenantId | Long | tenant_id BIGINT / tenant_id STRING | 租户编号 |
@@ -255,6 +333,7 @@ BaseDO（通用审计字段：creator 创建者、createTime 创建时间、upda
 
 - **TDengine 实现**：超级表 `product_property_{productId}`，TAG `device_id BIGINT`；固定列 `ts TIMESTAMP`、`report_time TIMESTAMP`，属性 identifier 直接作为列名，类型由 ThingModelProperty 推断。子表为 `device_property_{deviceId}`。物模型变更时由 `IotDevicePropertyMapper#alterProductPropertySTable` 自动 `ALTER STABLE` 增加/删除/修改列。
 - **IoTDB 实现**：表 `product_property_{productId}`，`device_id` 为 TAG；用户属性列统一加 `p_` 前缀（避免与 time、device_id、report_time 冲突），类型映射：INT/ENUM/BOOL→INT32、FLOAT→FLOAT、DOUBLE→DOUBLE、TEXT/STRUCT/ARRAY→STRING、DATE→TIMESTAMP。IoTDB 不支持修改列类型，物理类型变化用 DROP + ADD 完成（旧列历史数据不保留）；DDL 不参与事务，但 ADD/DROP 幂等，失败后再次定义即可收敛。
+- **QuestDB 实现**：每个产品一张表 `product_property_{productId}`，设备共用产品表、通过 `device_id` 列区分；表开启 WAL 且**不开启 DEDUP**（DEDUP 会把同一设备同一毫秒的两次局部上报整行合并，静默丢失属性），由 `IotDevicePropertyQuestDBDAO` 校验。
 
 > 注意：建表维度是 `productId`（而非 productKey）。
 
@@ -415,11 +494,13 @@ IotProductCategory 1 ──< n IotProduct 1 ──< n IotDevice >── n IotDev
                           │  └── 1 IotDeviceModbusConfig（1 设备 1 份连接配置）
                           │         └── IotDeviceModbusPoint n >── 1 IotThingModel（点位绑定物模型属性）
                           │
-IotDevice 1 ──< n 时序库 device_message（TDengine 子表 device_message_{deviceId} / IoTDB 全局表按 device_id 区分）（消息日志）
+IotDevice 1 ──< n 时序库 device_message（TDengine 子表 device_message_{deviceId} / IoTDB 全局表按 device_id 区分 / QuestDB 全局表 DEDUP UPSERT KEYS）（消息日志）
 IotDevice 1 ── 1 Redis iot:device_property:{deviceId}（属性最新值）
 IotDevice 1 ── 1 IotDeviceShadowDO（1 设备 1 影子；Redis 读缓存 iot:device_shadow:{deviceId}）
 IotProduct 1 ── 1 时序库 product_property_{productId}（属性历史值，动态列 = 物模型属性）
 IotDevice 1 ── 1 IotDeviceModbusConfig；1 IotDevice ──< n IotDeviceModbusPoint
+IotDevice 1 ── 1 IotDeviceOpcUaConfig；1 IotDevice ──< n IotDeviceOpcUaPoint（点位绑定物模型属性）
+IotOpcUaServerConfig 1 ──< n IotOpcUaServerNode >── 1 IotDevice + 1 IotThingModel（节点 = 设备属性在北向地址空间的只读暴露）
 
 IotSceneRule（triggers/actions JSON 内引用 IotProduct / IotDevice / IotThingModel / IotAlertConfig）
 IotDataRule n >── n IotDataSink（sink_ids JSON 数组）；SourceConfig 内引用 IotProduct / IotDevice / IotThingModel
@@ -446,6 +527,10 @@ IotAlertRecord n >── 1 IotAlertConfig；n >── 1 IotSceneRule；n >──
 | iot_device_group | IotDeviceGroupDO | IoT 设备分组 |
 | iot_device_modbus_config | IotDeviceModbusConfigDO | 设备 Modbus 连接配置（IP/端口/从站/模式） |
 | iot_device_modbus_point | IotDeviceModbusPointDO | 设备 Modbus 点位配置（功能码/寄存器/位索引/字节序/轮询） |
+| iot_device_opc_ua_config | IotDeviceOpcUaConfigDO | 设备 OPC UA 连接配置（端点/安全策略/凭据别名，口令不落库） |
+| iot_device_opc_ua_point | IotDeviceOpcUaPointDO | 设备 OPC UA 点位配置（NodeId/采集方式/间隔/可写标记） |
+| iot_opc_ua_server_config | IotOpcUaServerConfigDO | OPC UA Server 配置（北向只读数据服务，凭据别名跨租户唯一） |
+| iot_opc_ua_server_node | IotOpcUaServerNodeDO | OPC UA Server 节点（设备属性 → 地址空间只读节点） |
 | iot_device_shadow | IotDeviceShadowDO | IoT 设备影子（上报状态/期望状态/元数据/版本号） |
 | iot_product | IotProductDO | IoT 产品（协议、序列化、动态注册） |
 | iot_product_category | IotProductCategoryDO | IoT 产品分类 |
@@ -458,7 +543,7 @@ IotAlertRecord n >── 1 IotAlertConfig；n >── 1 IotSceneRule；n >──
 | iot_data_sink | IotDataSinkDO | 数据流转目的（9 种类型，多态配置） |
 | iot_alert_config | IotAlertConfigDO | 告警配置（级别、接收人、通知模板） |
 | iot_alert_record | IotAlertRecordDO | 告警记录（触发消息快照、处理状态） |
-| device_message（时序库：TDengine 超级表 + 子表 device_message_{deviceId}；或 IoTDB 全局表） | IotDeviceMessageDO | 设备消息日志（上下行、方法、参数、响应、原始字节 raw） |
-| product_property_{productId}（时序库：TDengine 超级表 + 子表 device_property_{deviceId}；或 IoTDB 表） | （无独立 DO，动态列映射物模型属性） | 设备属性历史值（按产品建表，物模型变更自动 ALTER） |
+| device_message（时序库：TDengine 超级表 + 子表 device_message_{deviceId}；或 IoTDB 全局表；或 QuestDB 全局表 DEDUP UPSERT KEYS） | IotDeviceMessageDO | 设备消息日志（上下行、方法、参数、响应、原始字节 raw） |
+| product_property_{productId}（时序库：TDengine 超级表 + 子表 device_property_{deviceId}；或 IoTDB 表；或 QuestDB 表） | （无独立 DO，动态列映射物模型属性） | 设备属性历史值（按产品建表，物模型变更自动 ALTER） |
 
 补充：设备属性**最新值**不在任何数据库表中，存于 Redis Hash `iot:device_property:{deviceId}`（DO 为 IotDevicePropertyDO），由 `DevicePropertyRedisDAO` 维护；设备影子读缓存存于 Redis Key `iot:device_shadow:{deviceId}`（TTL 60s，由 `DeviceShadowRedisDAO` 维护）；网关协议实例存活标记存于 `iot:gateway_server:{serverId}`；规则引擎运行态缓存存于 `iot:scene_rule_list`、`iot:data_rule_list`、`iot:data_sink`、`iot:thing_model_list`、`iot:device`、`iot:product` 等 Redis Key（见 RedisKeyConstants）。

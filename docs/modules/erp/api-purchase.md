@@ -156,6 +156,49 @@
 
 **业务逻辑**: 1. 将 pageSize 设置为不分页上限；2. 复用分页查询取出全量数据；3. 转换为 RespVO 后通过 ExcelUtils 写出文件；4. 记录导出操作日志（@ApiAccessLog EXPORT）。
 
+### 1.8 获得供应商导入模板
+
+- **路径**: GET /erp/supplier/get-import-template
+- **权限**: 已认证（无 @PreAuthorize）
+- **说明**: 下载供应商导入 Excel 模板（供应商导入模板.xls），模板内置两条示例数据
+
+**请求参数**: 无
+
+**响应**: Excel 文件流（ErpSupplierImportExcelVO 为模板行结构）
+
+**模板列**: 供应商名称、联系人、手机号码、联系电话、电子邮箱、传真、纳税人识别号、税率、开户行、开户账号、开户地址、排序、状态（字典转换）、备注
+
+**业务逻辑**: 1. 手工构造两条示例数据；2. ExcelUtils.write 输出模板文件。
+
+### 1.9 导入供应商
+
+- **路径**: POST /erp/supplier/import
+- **权限**: erp:supplier:create
+- **说明**: 按 Excel 批量导入供应商，按名称判重
+
+**请求参数**: multipart/form-data
+
+| 参数 | 类型 | 必填 | 说明 |
+|-----|------|-----|------|
+| file | MultipartFile | 是 | Excel 文件（列结构同 1.8 模板） |
+| updateSupport | Boolean | 否 | 是否支持更新已存在名称的供应商，默认 false |
+
+**响应**: `CommonResult<ErpImportRespVO>`
+
+| 字段 | 类型 | 说明 |
+|-----|------|------|
+| createNames | List&lt;String&gt; | 创建成功的供应商名称数组 |
+| updateNames | List&lt;String&gt; | 更新成功的供应商名称数组 |
+| failureNames | Map&lt;String, String&gt; | 导入失败集合，key 为供应商名称（或行号），value 为失败原因 |
+
+**业务逻辑**: 1. ExcelUtils.read 解析为 ErpSupplierImportExcelVO 列表；2. 调用 importSupplierList(list, updateSupport)：整方法 @Transactional，空列表抛 1_030_700_000（导入列表不能为空）；逐行校验名称必填、状态为空默认启用；按名称判重（selectByName），已存在且 updateSupport=false 记入 failureNames「供应商已存在」，已存在且 updateSupport=true 走更新；单行失败 catch ServiceException 记入 failureNames 后继续处理后续行（逐行等值查询，避免 IN 超 1000）。
+
+**错误码**:
+
+| 错误码 | 说明 |
+|-------|------|
+| 1_030_700_000 | 导入列表不能为空 |
+
 ---
 
 ## 2. 采购订单（/erp/purchase-order）
@@ -391,6 +434,49 @@ Item 子对象：
 **响应**: 无 CommonResult，直接输出 Excel 文件流（列来自 ErpPurchaseOrderRespVO 的 @ExcelProperty 注解）。
 
 **业务逻辑**: 1. pageSize 置为不分页；2. 复用分页查询与 VO 组装逻辑取全量数据；3. 通过 ExcelUtils 写出文件；4. 记录导出操作日志（@ApiAccessLog EXPORT）。
+
+### 2.8 获得采购订单明细导入模板
+
+- **路径**: GET /erp/purchase-order/get-import-template
+- **权限**: 已认证（无 @PreAuthorize）
+- **说明**: 下载采购订单明细导入 Excel 模板（采购订单明细导入模板.xls），模板内置一条示例
+
+**请求参数**: 无
+
+**响应**: Excel 文件流（ErpPurchaseOrderItemImportExcelVO 为模板行结构）
+
+**模板列**: 产品条码、产品名称、规格、单位、产品单价、数量、税率（%）、备注
+
+**业务逻辑**: 1. 手工构造一条示例数据；2. ExcelUtils.write 输出模板文件。
+
+### 2.9 导入采购订单明细
+
+- **路径**: POST /erp/purchase-order/import
+- **权限**: erp:purchase-order:create
+- **说明**: 解析采购订单明细 Excel 并返回解析结果行，**不写库**，由前端将返回 rows 回填到订单明细表单后再走创建/更新接口保存
+
+**请求参数**: multipart/form-data
+
+| 参数 | 类型 | 必填 | 说明 |
+|-----|------|-----|------|
+| file | MultipartFile | 是 | Excel 文件（列结构同 2.8 模板） |
+| updateSupport | Boolean | 否 | 接口签名保留参数（默认 false），明细导入实际未使用 |
+
+**响应**: `CommonResult<ErpImportRespVO>`
+
+| 字段 | 类型 | 说明 |
+|-----|------|------|
+| rows | List&lt;ErpProductItemImportRespVO&gt; | 解析出的明细行（含 productId/productUnitId/productUnitName/productBarCode/productPrice/stockCount/count/taxPercent/totalProductPrice/taxPrice/totalPrice/remark），字段名与前端明细表格行字段一致 |
+| createNames / updateNames | List&lt;String&gt; | 明细导入语义下为成功解析的条码/行号集合 |
+| failureNames | Map&lt;String, String&gt; | 解析失败集合，key 为条码（或行号），value 为失败原因 |
+
+**业务逻辑**: 1. ExcelUtils.read 解析为 ErpPurchaseOrderItemImportExcelVO 列表；2. 调用通用明细解析服务 ErpProductItemImportService.importItems(list)（详见 [code-patterns.md](code-patterns.md)「Excel 导入」一节）：订单类走税率模式，taxPrice = 产品总价 × 税率 / 100，产品单价为空时取产品采购价；产品条码必填，条码不存在或数量为空记入 failureNames；账面库存按产品汇总查询填充 stockCount。
+
+**错误码**:
+
+| 错误码 | 说明 |
+|-------|------|
+| 1_030_700_000 | 导入列表不能为空 |
 
 ---
 

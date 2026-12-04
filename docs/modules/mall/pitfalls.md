@@ -242,3 +242,21 @@ return selectFirstOne(new LambdaQueryWrapper<XxxDO>()
 **原因**: 本次为 `deliveryTypes` 新增 `@InEnum(value = DeliveryTypeEnum.class, message = "配送方式不正确")`，`DeliveryTypeEnum` 位于 `yudao-module-trade-api`（取值：1 快递发货 / 2 用户自提），因此 product → trade-api 成为新的内部依赖方向。基线版本只有 `@NotEmpty`，非法值会被静默写入数据库。
 
 **解决**: 跨子模块共享枚举优先放 `yudao-module-trade-api`（其中已含 18 个订单/售后/分销/配送/通知枚举，另含 ErrorCodeConstants 等 3 个常量类），但 trade-api 的定位是「纯 API 骨架包」，不要在 trade-api 中引入任何实现类依赖，以免重新形成循环依赖。新增需要枚举校验的字段时，直接复用 `@InEnum(XxxEnum.class)`，不要手写 if 判断。
+
+### 9.2 订单结算请求的 skuId/cartId 二选一与级联校验，购买数量最小为 1
+
+**问题**: App 端订单结算（`AppTradeOrderSettlementReqVO`）的参数校验规则已收紧：`Item.skuId` 不再是必填（与 `cartId` 二选一），直接沿用旧规则（skuId 必须 `@NotNull`）写前端请求会导致购物车结算被 400 拒绝；同时 `count` 传 0 或负数不再被静默放行。
+
+**原因**: `AppTradeOrderSettlementReqVO` 的 `items` 增加级联校验（`@Valid` + 列表元素 `@NotNull`），其 `isValid()` 规则为：传了 `skuId` 就必须传 `count`（即使同时传了 `cartId`，也优先按 `skuId + count` 处理）；不传 `skuId` 时必须传 `cartId`。价格计算入参 `TradePriceCalculateReqBO.Item.count` 的下限从 `@Min(0)` 收紧为 `@Min(1)`——解析购物车后做二次防御性校验，避免购买数量为 0/负数导致价格、库存计算错误。
+
+**解决**: 前端结算请求二选一：商品直接购买传 `skuId + count`，购物车结算只传 `cartId`；不要同时传 skuId 和 cartId（skuId 优先）。自建结算入口必须在 Controller 层保持 `@Valid` 级联，不要绕过 VO 直接用 Map 接参。
+
+## 10. 佣金提现相关
+
+### 10.1 提现扣减佣金必须走 CAS 条件更新，余额「先查后扣」并发会扣成负数
+
+**问题**: 多笔提现申请并发审核时，佣金余额可能被超额扣减为负数；直接调用 `BrokerageUserService.updateUserPrice` 传负数做扣减是不安全的。
+
+**原因**: `BrokerageRecordServiceImpl.addBrokerage` 开头的余额校验（`balance + brokeragePrice < 0` 则抛 `BROKERAGE_WITHDRAW_USER_BALANCE_NOT_ENOUGH`）是「先查后写」，并发时多个事务都会通过校验。本次扣减路径改为 `updateUserPriceDecrIfEnough`：`BrokerageUserMapper.updatePriceDecrIfEnough` 在 UPDATE 上追加 `brokerage_price >= -incrCount` 的 CAS 条件（取反用 `long` 防止 `Integer.MIN_VALUE` 溢出），佣金不足时更新行数为 0，Service 层据此抛余额不足异常；增加佣金仍走原 `updateUserPrice`。这与库存扣减的 CAS 思路一致（见 5.1），也同 `updateFrozenPriceDecrAndPriceIncr`（冻结转可用，自带 `frozen_price >= -incrCount` 条件）的模式。
+
+**解决**: 涉及「扣减余额类」字段（佣金、钱包余额等）的写操作，一律用带 `ge` 条件的原子 UPDATE 并检查返回行数，不要依赖前置 select 校验；只有增加类操作可以无条件更新。新增类似场景直接复用 `updatePriceDecrIfEnough` 的写法（见 code-patterns.md「数值字段增减」一节）。

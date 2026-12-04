@@ -10,6 +10,7 @@
 
 | 接口路径 | HTTP方法 | 说明 | 请求/响应 VO |
 |---------|---------|------|-------------|
+| /member/auth/register | POST | 使用手机验证码注册（校验手机号未注册 + 消费验证码 + 创建会员并直接登录） | AppAuthRegisterReqVO → AppAuthLoginRespVO |
 | /member/auth/login | POST | 使用手机 + 密码登录 | AppAuthLoginReqVO → AppAuthLoginRespVO |
 | /member/auth/logout | POST | 登出系统（按请求头/参数中的 Token） | 无 → Boolean |
 | /member/auth/refresh-token | POST | 刷新令牌（Query 参数 refreshToken） | 无 → AppAuthLoginRespVO |
@@ -21,7 +22,20 @@
 | /member/auth/weixin-mini-app-login | POST | 微信小程序的一键登录 | AppAuthWeixinMiniAppLoginReqVO → AppAuthLoginRespVO |
 | /member/auth/create-weixin-jsapi-signature | POST | 创建微信 JS SDK 初始化所需的签名 | url（Query）→ SocialWxJsapiSignatureRespDTO |
 
-**业务逻辑要点**: 密码/验证码/社交登录在 `MemberAuthServiceImpl` 中完成；`smsLogin` / `socialLogin` 标注 `@Transactional`，内部含 `useSmsCode`、`createUserIfAbsent`（新用户自动注册）、`bindSocialUser`、`createAccessToken`，登录事务提交后才会发出 `MemberUserCreateMessage`（见 pitfalls 2.1）。登录成功写登录日志（LoginLogApi）。
+**业务逻辑要点**: 密码/验证码/社交登录在 `MemberAuthServiceImpl` 中完成；`register` / `smsLogin` / `socialLogin` 标注 `@Transactional`，内部含 `useSmsCode`、`createUserIfAbsent`/`createUserForRegister`（新用户注册）、`bindSocialUser`、`createAccessToken`，登录事务提交后才会发出 `MemberUserCreateMessage`（见 pitfalls 2.1）。登录成功写登录日志（LoginLogApi）。
+
+**register 注册逻辑**（`POST /member/auth/register`）: 1. 校验手机号未注册（已注册抛 `1_004_003_007`）2. 校验并消费注册场景验证码（SmsSceneEnum.MEMBER_REGISTER）3. 调 `createUserForRegister` 创建会员（密码 BCrypt 加密；昵称留空时自动生成"用户+6 位随机数"）4. 创建 Token 并写登录日志（LOGIN_SMS），注册即登录。
+
+**register 请求参数 (AppAuthRegisterReqVO)**:
+
+| 字段 | 类型 | 必填 | 校验规则 | 说明 |
+|-----|------|-----|---------|------|
+| mobile | String | 是 | @NotBlank、@Mobile | 手机号 |
+| code | String | 是 | @NotBlank、@Length(4-6)、纯数字 | 手机验证码（注册场景） |
+| nickname | String | 否 | @Length(max=30) | 昵称（留空自动生成） |
+| password | String | 是 | @NotBlank、@Length(4-16) | 密码 |
+
+**send-sms-code 场景校验**: 注册场景（MEMBER_REGISTER）要求手机号未注册（已注册抛 `1_004_003_007`）；修改手机场景要求新手机未被其他用户占用；重置密码场景要求手机号已注册（否则抛 `1_004_001_001` USER_MOBILE_NOT_EXISTS）。
 
 ### 用户个人中心 (AppMemberUserController)
 
@@ -37,8 +51,8 @@
 | /member/user/reset-password | PUT | 重置密码（忘记密码，手机号 + 验证码），`@PermitAll` 免登录 | AppMemberUserResetPasswordReqVO → Boolean |
 
 **业务逻辑要点**:
-- `get` 返回昵称、头像、手机、邮箱、性别、积分、经验及内嵌等级 `Level`（id/name/level/icon）、`brokerageEnabled`（分销开关，恒 true 由 Convert 填充）；`user.levelId` 为 0/null 时等级为 null。
-- `update` 仅允许改昵称/头像/邮箱/性别，更新前校验邮箱唯一（被占用抛 `1_004_001_004`）。
+- `get` 返回昵称、个人简介、头像、手机、邮箱、性别、生日、积分、经验及内嵌等级 `Level`（id/name/level/icon）、`brokerageEnabled`（分销开关，恒 true 由 Convert 填充）；`user.levelId` 为 0/null 时等级为 null。
+- `update` 仅允许改昵称/个人简介（≤500 字符）/头像/邮箱/性别/生日，更新前校验邮箱唯一（被占用抛 `1_004_001_004`）。
 - `update-mobile`：校验新手机唯一，旧手机验证码 oldCode 非空时一并校验；`update-mobile-by-weixin`：调 SocialClientApi 解析小程序授权码得到手机号后校验唯一并更新。
 
 ### 用户收件地址 (AppAddressController)
@@ -68,7 +82,7 @@
 | /member/social-user/wxa-qrcode | POST | 获得微信小程序码（返回 base64 image） | `@PermitAll` | AppSocialWxaQrcodeReqVO → String |
 | /member/social-user/get-subscribe-template-list | GET | 获得微信小程序订阅模板列表 | `@PermitAll` | 无 → List\<AppSocialWxaSubscribeTemplateRespVO\> |
 
-**业务逻辑要点**: bind/unbind/get 委托 system 模块 `SocialUserApi`（绑定关系按 `userType = MEMBER` + 当前登录用户）；wxa-qrcode / 订阅模板列表委托 `SocialClientApi`。
+**业务逻辑要点**: bind/unbind/get 委托 system 模块 `SocialUserApi`（绑定关系按 `userType = MEMBER` + 当前登录用户）；wxa-qrcode / 订阅模板列表委托 `SocialClientApi`。`bind` 与 `social-login` 请求 VO 均新增可选 `redirectUri` 字段（发起授权时的回调地址，微信公众号网页授权换取令牌时需与其一致，透传给 system 模块 `SocialUserBindReqDTO`）。
 
 ### 签到 (AppMemberSignInConfigController / AppMemberSignInRecordController)
 

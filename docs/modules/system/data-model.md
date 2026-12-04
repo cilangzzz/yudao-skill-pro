@@ -386,7 +386,7 @@ OAuth2 批准记录，用户在 SSO 授权页对 scope 的接受/拒绝结果。
 |-----|------|---------|------|
 | id | Long | id | 编号，主键自增 |
 | name | String | name | 应用名 |
-| socialType | Integer | social_type | 社交类型，枚举 SocialTypeEnum（微信公众号/小程序/钉钉/支付宝等） |
+| socialType | Integer | social_type | 社交类型，枚举 SocialTypeEnum（微信公众号/小程序/钉钉/支付宝/QQ/微博等） |
 | userType | Integer | user_type | 用户类型，枚举 UserTypeEnum（不同用户类型对应不同小程序配置） |
 | status | Integer | status | 状态，枚举 CommonStatusEnum |
 | clientId | String | client_id | 客户端 id（三方平台发放） |
@@ -514,7 +514,7 @@ OAuth2 批准记录，用户在 SSO 授权页对 scope 的接受/拒绝结果。
 | id | Long | id | 编号，主键自增 |
 | mobile | String | mobile | 手机号 |
 | code | String | code | 验证码（6 位） |
-| scene | Integer | scene | 发送场景（1 管理后台登录 / 2 会员注册等） |
+| scene | Integer | scene | 发送场景，枚举 SmsSceneEnum（1 会员登录 / 2 修改手机 / 3 修改密码 / 4 忘记密码 / 5 会员手机号注册 / 21 管理后台登录 / 22 管理后台注册 / 23 管理后台忘记密码） |
 | createIp | String | create_ip | 创建 IP（发送时的客户端 IP，限流依据） |
 | todayIndex | Integer | today_index | 今日发送的第几条（每日限流计数） |
 | used | Boolean | used | 是否使用；显式绑定 `IntegerBooleanTypeHandler`，以 0/1 整数读写（写入 1/0，读取时 != 0 视为 true），适配 SQL Server 等不支持 bit 的数据库 |
@@ -541,6 +541,7 @@ OAuth2 批准记录，用户在 SSO 授权页对 scope 的接受/拒绝结果。
 | port | Integer | port | SMTP 服务器端口 |
 | sslEnable | Boolean | ssl_enable | 是否开启 SSL |
 | starttlsEnable | Boolean | starttls_enable | 是否开启 STARTTLS |
+| timeout | Integer | timeout | SMTP 读取超时（毫秒），0 表示不限制 |
 
 **继承**: BaseDO，类上标注 `@TenantIgnore`
 **索引**: 主键 `id`；无二级索引。

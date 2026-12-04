@@ -87,6 +87,14 @@ warehouseMapper.updateDefaultStatusAtomically(id);
 
 **解决**: 参照 `ErpProductServiceImpl#deleteProduct` 模式，删除前逐域 `selectCount` 校验引用；仓库至少校验 `erp_stock` 与未完成单据，账户至少校验付款/收款单引用。
 
+### 4.3 BigDecimal 比较必须用 compareTo 而非 equals（v2026.11 已修正 6 处）
+
+**问题**: 单据数量/金额回写处用 `BigDecimal.equals` 比较，`1.0` 与 `1.00`（scale 不同）被判为不等，导致"全部入库/退货/收款完成"的回写判定失效——明细实际已收/已发完毕，订单项累计字段却不会置为完成态。
+
+**原因**: `BigDecimal.equals` 同时比较数值与 scale（`new BigDecimal("1.0").equals(new BigDecimal("1.00"))` 为 false）；乘除计算产出的金额 scale 各不相同。v2026.11 已在 6 处由 `equals` 改为 `compareTo(...) == 0`：采购订单 inCount/returnCount 回写（`ErpPurchaseOrderServiceImpl` 196/216 行）、销售订单 outCount/returnCount 回写（`ErpSaleOrderServiceImpl` 208/228 行）、销售出库收款价回写（`ErpSaleOutServiceImpl` 201 行）、销售退货退款价回写（`ErpSaleReturnServiceImpl` 201 行）。
+
+**解决**: 写代码时金额/数量相等判断一律使用 `compareTo(...) == 0`（或 `compareTo(...) > 0 / < 0`），不要使用 `equals`；新增代码 review 时把 `BigDecimal.equals` 当作明确缺陷处理。
+
 ## 5. 状态机与操作日志相关
 
 ### 5.1 全模块无操作日志，审核状态机仅两态，变更不可追溯
@@ -114,13 +122,15 @@ warehouseMapper.updateDefaultStatusAtomically(id);
 
 ## 7. 接口与命名相关
 
-### 7.1 Swagger @Tag 复制粘贴错误：盘点单接口显示为"库存调拨单"
+### 7.1 Swagger @Tag 复制粘贴错误：盘点单接口显示为"库存调拨单"（v2026.11 已修复）
 
-**问题**: Swagger 文档中"库存盘点"全部接口显示为"管理后台 - ERP 库存调拨单"，与 `ErpStockMoveController`（真正的调拨单，`/erp/stock-move`）完全同名；结算账户精简列表的方法名叫 `getWarehouseSimpleList`。
+**问题**: Swagger 文档中"库存盘点"全部接口曾显示为"管理后台 - ERP 库存调拨单"，与 `ErpStockMoveController`（真正的调拨单，`/erp/stock-move`）完全同名；结算账户精简列表的方法名叫 `getWarehouseSimpleList`。
 
 **原因**: `ErpStockCheckController` 类级 `@Tag(name = "管理后台 - ERP 库存调拨单")` 是从调拨单复制后未改（实际路径 `/erp/stock-check` 是盘点单）；`ErpAccountController` 的 `/simple-list` 方法名复制自仓库模块。
 
-**解决**: 修正 `@Tag` 为"ERP 库存盘点单"，方法改名 `getAccountSimpleList`；联调时以 `@RequestMapping` 路径为准，勿按 `@Tag` 名称区分控制器。
+**修复状态**: v2026.11 已将 `ErpStockCheckController` 的 `@Tag` 与全部 `@Operation` 文案修正为"库存盘点单"，导出文件名同步修正为"库存盘点单.xls"（`ErpStockCheckSaveReqVO` 中"出库xx"提示语也一并改为"盘点xx"，id 不再声明 requiredMode=REQUIRED）；`getWarehouseSimpleList` 方法名仍未改。若旧版前端/Swagger 缓存按 @Tag 名称区分控制器，升级后需清缓存核对。
+
+**解决**: 联调时以 `@RequestMapping` 路径为准，勿按 `@Tag` 名称区分控制器；`ErpAccountController` 的方法名可在后续版本改名 `getAccountSimpleList`。
 
 ## 8. 参数校验与异常相关
 
@@ -157,3 +167,37 @@ warehouseMapper.updateDefaultStatusAtomically(id);
 **原因**: 统计 XML 顶层 SELECT 无 FROM，Oracle 要求 `FROM DUAL`；`SqlDialectUtils.fromDual()` 按运行时数据库方言返回 `FROM DUAL`（Oracle）或空串（其它），因此不能硬编码。原 MySQL 专属 `IFNULL` 已改为标准 `COALESCE(SUM(total_price), 0)`。
 
 **解决**: 不要手工删除该占位；新增原生 Mapper SQL 统一使用 `COALESCE` 等标准函数，避免 `IFNULL`、`DATE_FORMAT`、`LIMIT` 等 MySQL 专属写法，必要时改用 `SqlDialectUtils` 提供的方言片段。
+
+## 10. Excel 导入相关（v2026.11 新增）
+
+### 10.1 两类导入语义不同：基础资料写库，单据明细只回填表单
+
+**问题**: 12 组导入端点（`GET /get-import-template` + `POST /import`）表面上形态一致，实际返回语义完全不同，前端与集成方按同一套逻辑处理会出错。
+
+**原因**: ① 基础资料导入（product/product-category/product-unit/supplier/customer/warehouse）走各 Service 的 `importXxxList(list, updateSupport)`，**真实写库**，返回 `createNames` / `updateNames` / `failureNames`；② 单据明细导入（purchase-order/sale-order/stock-in/stock-out/stock-move/stock-check）统一走 `ErpProductItemImportService.importItems(list)`，**不写库**，只返回 `rows`（`ErpProductItemImportRespVO` 列表）供前端回填明细表单，创建仍要走原有的 create/update 接口；接口签名上的 `updateSupport` 参数被接受但明细导入实际未使用。
+
+**解决**: 前端对明细导入返回值取 `rows` 渲染表格、`failureNames` 提示失败行；不要期待明细导入产生数据落库。判断依据见 `ErpProductItemImportServiceImpl` 中的 `taxMode/checkMode/moveMode/singleWarehouse` 类型分支。
+
+### 10.2 产品导入的分类定位规则：编码优先，仅填名称遇同名多条会被拒
+
+**问题**: 产品导入行只填分类名称且系统中存在多条同名分类时，该行导入失败，报"存在多条，请填写产品分类编码"，大批量导入需重跑。
+
+**原因**: `ErpProductServiceImpl#importProductList` 分类定位逻辑为：分类编码与分类名称至少填一个（都为空记入 failureNames）；填了编码按编码唯一定位（`getProductCategoryByCode`），编码不存在直接失败；仅填名称时按名称查列表（`getProductCategoryListByName`），命中 0 条或 >1 条均记入 failureNames。
+
+**解决**: 批量导入产品前先保证分类编码唯一并尽量填写编码列；模板下载接口（`GET /erp/product/get-import-template`）内置的示例注释也提示了该规则。同理，单位按名称匹配（`getProductUnitByName`），单位名称必须与系统已有单位完全一致。
+
+### 10.3 仓库导入的"是否默认"逐行触发默认互斥重置
+
+**问题**: 导入大 Excel 且多行填写"是否默认 = true"时，每行创建/更新成功后都会单独调用 `updateWarehouseDefaultStatus`，前面的默认仓库被后面的行反复重置；且该互斥切换本身存在并发非原子问题（见 3.2）。
+
+**原因**: `defaultStatus` 不在 `ErpWarehouseSaveReqVO` 中，`ErpWarehouseServiceImpl#importWarehouseList` 在每行 `createWarehouse`/`updateWarehouse` 成功后，若 Excel 填了 `defaultStatus` 就单独调用 `updateWarehouseDefaultStatus`（设为默认会重置其它仓库的默认标记）。同一事务内逐行触发 N 次重置。
+
+**解决**: 导入文件的"是否默认"列只给一行填 true；如需精细控制默认仓库，导入后走 `PUT /erp/warehouse/update-default-status` 单独设置。
+
+### 10.4 导入统一事务与失败隔离：单行失败不影响后续行，但空列表直接抛错
+
+**问题**: 整个导入在一个事务里（`@Transactional(rollbackFor = Exception.class)`），但单行业务失败被 `catch (ServiceException)` 吞掉记入 `failureNames` 继续处理，容易误以为"事务里 catch 了就不会回滚其他行"是 bug；反之传入空文件（解析后 0 行）会整体抛 `ERP_IMPORT_LIST_IS_EMPTY(1_030_700_000)`，没有部分成功的概念。
+
+**原因**: 设计意图即"逐行隔离失败、逐行等值查询判存（避免 IN 超 1000）"：业务校验失败（名称重复、分类不存在等）以 `failureNames`（key=名称/条码/行号，value=原因）返回，只有抛出非 ServiceException 的系统异常才会整体回滚。
+
+**解决**: 调用方需同时处理三种结果：`createNames`/`updateNames` 成功清单、`failureNames` 失败明细、以及 1_030_700_000 空列表异常；不要用"是否抛异常"判断导入是否有失败行。

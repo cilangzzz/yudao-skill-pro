@@ -25,7 +25,7 @@
 **响应**: CommonResult&lt;Long&gt;（新创建项目的编号 id）
 
 **业务逻辑**:
-1. 通过 GoViewProjectConvert 将请求 VO 转换为 GoViewProjectDO
+1. 通过 BeanUtils.toBean 将请求 VO 转换为 GoViewProjectDO
 2. 强制设置项目状态为「未发布」（CommonStatusEnum.DISABLE），忽略请求中的其他状态
 3. 插入数据表 report_go_view_project
 4. 返回数据库自增生成的项目编号 id
@@ -51,7 +51,7 @@
 
 **业务逻辑**:
 1. 校验编号对应的项目是否存在，不存在则抛出错误码 GO_VIEW_PROJECT_NOT_EXISTS（1_003_000_000）
-2. 通过 GoViewProjectConvert 将请求 VO 转换为 GoViewProjectDO
+2. 通过 BeanUtils.toBean 将请求 VO 转换为 GoViewProjectDO
 3. 调用 updateById 按编号更新项目记录
 
 **错误码**:
@@ -111,7 +111,7 @@
 
 **业务逻辑**:
 1. 调用 selectById 按编号查询 GoViewProjectDO
-2. 通过 GoViewProjectConvert 将 DO 转换为 GoViewProjectRespVO 返回
+2. 通过 BeanUtils.toBean 将 DO 转换为 GoViewProjectRespVO 返回
 
 ### 1.5 获得我的项目分页
 
@@ -132,4 +132,4 @@
 1. 通过 SecurityFrameworkUtils.getLoginUserId() 获取当前登录用户编号
 2. 调用 Mapper 分页查询，按 creator = 当前登录用户 过滤
 3. 结果按编号 id 倒序排列（最新创建的项目在前）
-4. 通过 GoViewProjectConvert.convertPage 将分页 DO 转换为分页 RespVO 返回
+4. 通过 BeanUtils.toBean 将分页 DO 转换为分页 RespVO 返回

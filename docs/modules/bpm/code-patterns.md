@@ -24,13 +24,15 @@
 public class BpmTaskController {
 
     @Resource
-    private BpmTaskService taskService;
+    private BpmTaskQueryService taskQueryService;   // 读：任务分页、详情查询
+    @Resource
+    private BpmTaskUpdateService taskUpdateService; // 写：审批、退回、委派等操作
 
     @PutMapping("/approve")
     @Operation(summary = "通过任务")
     @PreAuthorize("@ss.hasPermission('bpm:task:update')")
     public CommonResult<Boolean> approveTask(@Valid @RequestBody BpmTaskApproveReqVO reqVO) {
-        taskService.approveTask(getLoginUserId(), reqVO);
+        taskUpdateService.approveTask(getLoginUserId(), reqVO);
         return success(true);
     }
 }
@@ -40,12 +42,14 @@ public class BpmTaskController {
 
 接口定义在 `service/` 目录下，命名规则：`Bpm{Entity}Service`。
 
-核心服务接口：
+核心服务接口（读 / 写分离）：
 
 - `BpmModelService`：流程模型管理
 - `BpmProcessDefinitionService`：流程定义管理
-- `BpmProcessInstanceService`：流程实例管理
-- `BpmTaskService`：流程任务管理
+- `BpmProcessInstanceQueryService`：流程实例读服务（分页、详情、审批详情、BPMN 视图、打印数据查询）
+- `BpmProcessInstanceUpdateService`：流程实例写服务（发起、取消、状态更新、流程变量更新）
+- `BpmTaskQueryService`：流程任务读服务（待办/已办/全部/退回修改中分页、任务列表）
+- `BpmTaskUpdateService`：流程任务写服务（通过、不通过、退回、重新提交、委派、转派、加减签、抄送、撤回）
 
 方法分类：
 
@@ -53,19 +57,19 @@ public class BpmTaskController {
 2. Update 写入相关方法 - 修改操作
 3. Event 事件相关方法 - 事件处理
 
-实现类放在同目录下，命名规则：`Bpm{Entity}ServiceImpl`，使用 `@Service` 和 `@Validated` 注解。注意事项：
+实现类放在同目录下，命名规则：`Bpm{Entity}{Query|Update}ServiceImpl`（无读写分离的服务仍为 `Bpm{Entity}ServiceImpl`），使用 `@Service` 和 `@Validated` 注解。注意事项：
 
 1. 循环依赖使用 `@Lazy` 注解
 2. 事务操作使用 `@Transactional`
 3. 数据权限使用 `@DataPermission`
 
-示例（BpmProcessInstanceServiceImpl）：
+示例（BpmProcessInstanceUpdateServiceImpl）：
 
 ```java
 @Service
 @Validated
 @Slf4j
-public class BpmProcessInstanceServiceImpl implements BpmProcessInstanceService {
+public class BpmProcessInstanceUpdateServiceImpl implements BpmProcessInstanceUpdateService {
 
     @Resource
     private RuntimeService runtimeService;  // Flowable 运行时服务
@@ -123,6 +127,9 @@ BPM 模块错误码前缀为 `1-009-XXX-XXX`，常量统一定义在 `ErrorCodeC
 | 1_009_004_006 | 流程 Http 请求调用失败（网络调用失败与黑白名单校验拒绝共用） |
 | 1_009_005_001 | 操作失败，原因：该任务的审批人不是你 |
 | 1_009_005_002 | 流程任务不存在 |
+| 1_009_005_024 | 操作失败，原因：该任务已退回，等待修改人修改后重新提交 |
+| 1_009_005_026 | 重新提交失败，原因：表单字段({})不允许修改 |
+| 1_009_005_027 | 操作失败，原因：该任务的退回修改已变化，请刷新后重试 |
 
 ### 统一响应
 
@@ -167,28 +174,28 @@ public CommonResult<String> createProcessInstance(@Valid @RequestBody BpmProcess
 // 审批通过
 @PutMapping("/approve")
 public CommonResult<Boolean> approveTask(@Valid @RequestBody BpmTaskApproveReqVO reqVO) {
-    taskService.approveTask(getLoginUserId(), reqVO);
+    taskUpdateService.approveTask(getLoginUserId(), reqVO);
     return success(true);
 }
 
 // 审批拒绝
 @PutMapping("/reject")
 public CommonResult<Boolean> rejectTask(@Valid @RequestBody BpmTaskRejectReqVO reqVO) {
-    taskService.rejectTask(getLoginUserId(), reqVO);
+    taskUpdateService.rejectTask(getLoginUserId(), reqVO);
     return success(true);
 }
 
 // 任务退回
 @PutMapping("/return")
 public CommonResult<Boolean> returnTask(@Valid @RequestBody BpmTaskReturnReqVO reqVO) {
-    taskService.returnTask(getLoginUserId(), reqVO);
+    taskUpdateService.returnTask(getLoginUserId(), reqVO);
     return success(true);
 }
 
 // 任务委派
 @PutMapping("/delegate")
 public CommonResult<Boolean> delegateTask(@Valid @RequestBody BpmTaskDelegateReqVO reqVO) {
-    taskService.delegateTask(getLoginUserId(), reqVO);
+    taskUpdateService.delegateTask(getLoginUserId(), reqVO);
     return success(true);
 }
 ```
@@ -322,6 +329,9 @@ public class CustomTaskListener implements TaskListener {
 - Simple 设计器：对于简单审批流程，推荐使用 Simple 设计器，降低学习成本
 - 流程版本：同一流程定义可以部署多个版本，已运行的实例使用旧版本
 - 权限控制：通过 managerUserIds 配置流程管理员，实现流程管理权限分离
+- 读写分离：新增/扩展流程实例、任务相关能力时，读方法放 `Bpm{Entity}QueryService`、写方法放 `Bpm{Entity}UpdateService`，保持与 v2026.11 重构后的结构一致
+- 流程变量命名：业务表单字段避开 `PROCESS_`、`TASK_`、`_FLOWABLE_` 前缀与 `{节点 Key}_assignees` 后缀等保留变量（重新提交校验 `FlowableUtils.isReservedVariable`，违规抛 1_009_005_026）
+- 变量范围查询的数值边界：按流程变量值做 `>= / <=` 范围筛选时（`BpmProcessInstanceQueryServiceImpl`），整数边界用框架 `NumberUtils.getIntegerBound(value, lower, minValue, maxValue)` 钳制到 int / long 极值——超出类型范围的边界返回 `null`（该类型不添加条件），范围内则钳到极值，避免 Flowable 历史变量查询因超范围数值报错或漏查；小数边界先 `setScale(0, CEILING/FLOOR)` 取整，double 类型保留原始值
 
 ## 配置项
 
@@ -335,7 +345,7 @@ public class CustomTaskListener implements TaskListener {
 | allowHosts（allow-hosts） | Set\<String\> | 空集合 | 白名单，非空时只允许列表中的主机 |
 | denyHosts（deny-hosts） | Set\<String\> | 空集合 | 黑名单，优先于白名单，命中即拒绝 |
 
-校验覆盖的调用点：流程前置/后置通知（`BpmProcessInstanceServiceImpl`）、任务前置/后置通知（`BpmTaskServiceImpl`）、审批人监听器 HTTP（`BpmUserTaskListener`）、HTTP 回调触发器（`BpmHttpCallbackTrigger`）、HTTP 请求触发器（`BpmSyncHttpRequestTrigger`）。
+校验覆盖的调用点：流程前置/后置通知（`BpmProcessInstanceUpdateServiceImpl`）、任务前置/后置通知（`BpmTaskUpdateServiceImpl`）、审批人监听器 HTTP（`BpmUserTaskListener`，位于 framework/flowable/core/listener）、HTTP 回调触发器（`BpmHttpCallbackTrigger`）、HTTP 请求触发器（`BpmSyncHttpRequestTrigger`）。
 
 实现要点：
 
@@ -379,8 +389,10 @@ public class CustomTaskListener implements TaskListener {
 
 | 文件路径 | 说明 |
 |---------|------|
-| yudao-module-bpm/src/main/java/cn/iocoder/yudao/module/bpm/service/task/BpmProcessInstanceService.java | 流程实例服务接口，定义流程实例的核心操作 |
-| yudao-module-bpm/src/main/java/cn/iocoder/yudao/module/bpm/service/task/BpmTaskService.java | 流程任务服务接口，定义任务审批的核心操作 |
+| yudao-module-bpm/src/main/java/cn/iocoder/yudao/module/bpm/service/task/BpmProcessInstanceQueryService.java | 流程实例读服务接口（分页、审批详情、BPMN 视图、打印数据查询） |
+| yudao-module-bpm/src/main/java/cn/iocoder/yudao/module/bpm/service/task/BpmProcessInstanceUpdateService.java | 流程实例写服务接口（发起、取消、状态与流程变量更新） |
+| yudao-module-bpm/src/main/java/cn/iocoder/yudao/module/bpm/service/task/BpmTaskQueryService.java | 流程任务读服务接口（待办/已办/全部/退回修改中分页） |
+| yudao-module-bpm/src/main/java/cn/iocoder/yudao/module/bpm/service/task/BpmTaskUpdateService.java | 流程任务写服务接口，定义任务审批的核心操作 |
 | yudao-module-bpm/src/main/java/cn/iocoder/yudao/module/bpm/service/definition/BpmModelService.java | 流程模型服务接口，定义流程模型管理操作 |
 | yudao-module-bpm/src/main/java/cn/iocoder/yudao/module/bpm/api/task/BpmProcessInstanceApi.java | 流程实例 API 接口，供其他模块调用发起流程 |
 | yudao-module-bpm/src/main/java/cn/iocoder/yudao/module/bpm/api/event/BpmProcessInstanceStatusEvent.java | 流程状态变更事件，实现模块间解耦 |
@@ -417,8 +429,8 @@ public class CustomTaskListener implements TaskListener {
 
 - `BpmModelService` - 流程模型管理服务
 - `BpmProcessDefinitionService` - 流程定义管理服务
-- `BpmProcessInstanceService` - 流程实例管理服务
-- `BpmTaskService` - 流程任务管理服务
+- `BpmProcessInstanceQueryService` / `BpmProcessInstanceUpdateService` - 流程实例读 / 写管理服务
+- `BpmTaskQueryService` / `BpmTaskUpdateService` - 流程任务读 / 写管理服务
 - `BpmFormService` - 表单管理服务
 - `BpmMessageService` - 流程消息服务
 
@@ -433,11 +445,11 @@ public class CustomTaskListener implements TaskListener {
 
 | 层 | 职责 | 主要组件 |
 |---|------|---------|
-| api | 模块间 API 接口，供其他模块调用 | BpmProcessInstanceApi（流程实例创建接口）、BpmProcessTaskApi（流程任务操作接口）、BpmProcessInstanceStatusEvent（流程状态变更事件） |
+| api | 模块间 API 接口，供其他模块调用 | BpmProcessInstanceApi（流程实例创建/取消/流程变量更新接口）、BpmProcessTaskApi（流程任务操作接口）、BpmProcessInstanceStatusEvent（流程状态变更事件） |
 | controller | HTTP 接口，供前端调用 | BpmModelController（流程模型）、BpmProcessDefinitionController（流程定义）、BpmProcessInstanceController（流程实例）、BpmTaskController（流程任务）、BpmFormController（表单）、BpmCategoryController（分类）、BpmUserGroupController（用户组）、BpmOALeaveController（请假申请示例） |
-| service | 业务逻辑层，封装核心业务 | definition/（流程定义相关服务）、task/（流程任务相关服务）、message/（消息通知服务）、oa/（OA 业务示例，请假） |
+| service | 业务逻辑层，封装核心业务 | definition/（流程定义相关服务）、task/（流程实例与任务相关服务，读 / 写分离：`BpmProcessInstanceQueryService`/`BpmProcessInstanceUpdateService`/`BpmTaskQueryService`/`BpmTaskUpdateService`）、message/（消息通知服务）、oa/（OA 业务示例，请假） |
 | dal | 数据访问层，与数据库交互 | dataobject/definition/（定义相关 DO）、dataobject/task/（任务相关 DO）、dataobject/oa/（OA 相关 DO）、mysql/（MyBatis Mapper）、redis/（Redis 缓存） |
-| framework/flowable | Flowable 框架集成层 | config/BpmFlowableConfiguration（Flowable 配置、国产数据库方言推断）、config/BpmHttpRequestProperties（HTTP 请求黑白名单）、core/candidate/（审批人策略实现）、core/listener/（流程监听器）、core/behavior/（自定义行为）、core/util/（工具类，含 BpmHttpRequestUtils） |
+| framework/flowable | Flowable 框架集成层 | config/BpmFlowableConfiguration（Flowable 配置、国产数据库方言推断）、config/BpmHttpRequestProperties（HTTP 请求黑白名单）、core/candidate/（审批人策略实现）、core/listener/（Flowable 实例/任务事件监听器，含 BpmUserTaskListener、BpmCallActivityListener）、core/trigger/（流程触发器，含 BpmTrigger 及 form/http 实现）、core/behavior/（自定义行为）、core/enums/（BpmnModelConstants、BpmnVariableConstants 等引擎扩展枚举）、core/util/（工具类，含 BpmHttpRequestUtils） |
 
 ### 表关系与 Flowable 原生表
 

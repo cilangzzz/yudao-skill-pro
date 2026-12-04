@@ -2,7 +2,7 @@
 
 > 使用 iot 模块时的常见问题、易踩坑点和最佳实践。
 
-iot 模块为多子模块布局：`yudao-module-iot-biz`（管理端业务，打包进 yudao-server）、`yudao-module-iot-core`（biz 与 gateway 共享的消息总线/DTO）、`yudao-module-iot-gateway`（设备接入网关，独立 Spring Boot 进程）。业务数据存 MySQL；属性数据与消息日志存时序库，由 `yudao.iot.storage.type` 二选一（默认 `tdengine`，或 `iotdb`），两类存储的事务与租户行为差异是多数坑点的根源。
+iot 模块为多子模块布局：`yudao-module-iot-biz`（管理端业务，打包进 yudao-server）、`yudao-module-iot-core`（biz 与 gateway 共享的消息总线/DTO）、`yudao-module-iot-gateway`（设备接入网关，独立 Spring Boot 进程）。业务数据存 MySQL；属性数据与消息日志存时序库，由 `yudao.iot.storage.type` 三选一（默认 `tdengine`，或 `iotdb`、`questdb`），两类存储的事务与租户行为差异是多数坑点的根源。
 
 ## 1. 多租户相关
 
@@ -93,7 +93,7 @@ public void deleteDeviceCache0(IotDeviceDO device) { }
 
 **解决**: 不要在事务方法内发布 `STATE_UPDATE` 消息；状态处理一律走 `deviceMessageService.sendDeviceMessage(...)` 等入口，让消息总线在事务外触发。规则动作应尽量幂等、少抛异常；排查「状态变了但规则没跑」时，先看状态条件更新是否返回 false（重复/迟到消息），再看规则是否把事务标记为 rollback-only。
 
-## 4. 时序存储相关（TDengine / IoTDB）
+## 4. 时序存储相关（TDengine / IoTDB / QuestDB）
 
 ### 4.1 属性列类型变更按「先删列再加列」执行，历史数据丢失；查询兜底依赖异常文本
 
@@ -226,3 +226,47 @@ public void deleteDeviceCache0(IotDeviceDO device) { }
 **原因**: `IotDeviceModbusPointSaveReqVO#bitIndex` 限 0~15，服务层 `validateBitIndex` 要求功能码必须是 `READ_HOLDING_REGISTERS`(03) 或 `READ_INPUT_REGISTERS`(04)、原始数据类型 `BOOLEAN`、`registerCount=1`，否则抛 1_050_007_002。更新时 `IotDeviceModbusPointMapper#updateForSave` 对 bitIndex 为空会**显式写 NULL** 以支持清空。`pollInterval` 服务端 `@Min(100)`；网关协议实例配置项 `yudao.iot.gateway.protocols[].modbus-tcp-server.min-request-interval`（`IotModbusTcpServerConfig`）默认 1000ms，约束同一设备的最小请求间隔（≤0 才不限制）。位点位的写操作是「先 FC03 读 1 个寄存器，再 FC06 写回」，只改目标位。
 
 **解决**: 位点位只用于「单寄存器里取一位」的 BOOLEAN 量，整寄存器点位不要填 bitIndex；清空 bitIndex 提交 null 即可。轮询间隔不要低于 100ms，且要 ≥ 网关 `min-request-interval`，否则实际生效的是较大值。并发写同一寄存器不同位存在读改写竞争，尽量由单一入口写入。
+
+## 14. OPC UA 接入
+
+### 14.1 4 张 OPC UA 表没有正式初始化 SQL，也没有菜单/权限 SQL，需要手动建表配菜单
+
+**问题**: 启用 OPC UA 功能后，启动或保存配置直接报表不存在；管理后台看不到 OPC UA 相关菜单，`iot:opc-ua-server:*` 权限无法分配。
+
+**原因**: `iot_device_opc_ua_config`、`iot_device_opc_ua_point`、`iot_opc_ua_server_config`、`iot_opc_ua_server_node` 4 张新表目前只有测试 DDL（`yudao-module-iot-biz/src/test/resources/sql/create_tables.sql`），`sql/mysql` 等正式初始化 SQL 未收录；`sql/` 中也没有 `iot:opc-ua-server:*` 段的菜单/权限 SQL。
+
+**解决**: 使用前先按测试 DDL（H2 方言）改写成目标库 DDL 手动建表；菜单需要在管理后台「菜单管理」手动创建 OPC UA Server 配置/节点等目录与按钮，并按 `iot:opc-ua-server:create/update/delete/query` 配置权限标识。设备侧 OPC UA 配置复用 `iot:device:update/query` 权限，无需新菜单按钮（但前端页面需自行挂接）。
+
+### 14.2 凭据安全设计：DB 只存凭据别名，口令全在网关本地；产品不能选 opc_ua_server 协议
+
+**问题**: 想把 OPC UA 账号口令存到设备/Server 配置里发现没有字段；产品协议下拉里出现 `opc_ua_server` 却保存被拒。
+
+**原因**: 刻意设计——DB 不存口令，`credentialAlias` 只是"凭据别名"，账号口令写在网关 `application.yaml` 的 `protocols[].opc-ua-client.credentials` / `opc-ua-server.credentials` 下（每条凭据还带 `tenant-ids` 租户白名单与 `endpoints` 端点白名单），keystore 口令走环境变量 `IOT_OPC_UA_KEYSTORE_PASSWORD` / `IOT_OPC_UA_SERVER_KEYSTORE_PASSWORD`。`IotProductSaveReqVO#isProtocolTypeValid` 显式拒绝 `opc_ua_server`：它是网关的北向数据服务，不是设备接入协议。用户名认证要求安全策略非 None、安全模式必须是 SignAndEncrypt（口令必须加密传输）。
+
+**解决**: 部署时在网关配置文件里为每个 `credentialAlias` 写好账号口令并重启网关；DB 配置与网关凭据的别名必须一致，否则网关侧报"设备配置不可用"（1_051_005_001）。产品侧不要尝试选择 `opc_ua_server`。
+
+### 14.3 OPC UA Client/Server 均要求单网关实例部署；两个协议实例默认关闭
+
+**问题**: 部署多个启用 OPC UA 协议的网关实例后，采集重复、上下线抖动；配置好 OPC UA 后网关却不监听 4840 端口。
+
+**原因**: OPC UA Client 只读采集是长连接、OPC UA Server 是北向数据服务，二者都按"单网关"设计（biz 的 `getOpcUaDeviceConfigList` 明确"不做网关归属过滤，返回全部配置"）。网关 `application.yaml` 中 `opc-ua-client-1` / `opc-ua-server-1` 两个协议实例均 `enabled: false`，Server 还要求 `security-none-allowed: false`（None 安全策略仅开发联调，仍只允许用户名登录）。
+
+**解决**: 只部署一个启用 OPC UA 协议的网关实例；使用时把对应协议实例 `enabled` 改为 true 并按需调整 `bind-address`/`hostname`/`pki-dir` 等配置。
+
+### 14.4 OPC UA 下行只支持 thing.property.set；点位可写是 biz 与网关双重校验，物模型改只读后点位可写自动失效
+
+**问题**: 对 OPC UA 设备下发服务调用/透传/OTA 被拒；点位开了 writable 属性设置仍失败；物模型属性改成只读后，原来可写的点位"悄悄"失效。
+
+**原因**: `IotDeviceMessageServiceImpl#validateDownstreamMessage` 对 OPC UA 设备只放行 `thing.property.set`（1_050_015_100）；属性设置要求 params 是非空属性 Map 且每个属性都是物模型读写属性（1_050_003_410/411），OPC UA 还要求每个属性有**启用且可写**的点位（1_050_015_101）。网关侧写入前还有第二层校验（点位配置变化、会话过期、NodeId 不可写等，1_051_003_200~207 / 1_051_005_100~110）。RPC 配置拉取时"可写"= 点位 writable=true **且** 物模型当前仍为读写，所以物模型改只读后点位残留的 writable=true 不会下发，恢复读写即自动恢复。
+
+**解决**: 属性设置失败先看 biz 校验（错误码 1_050 段）再看网关写入（1_051 段，回复的 statusCode 为 OPC UA StatusCode 十六进制或 Modbus 异常码）；确保点位启用、writable=true、物模型属性为读写三者同时满足。回复 data 为逐属性结果 Map（属性标识符 → IotDevicePropertySetResultDTO{code,msg,statusCode}），可按属性定位失败原因。
+
+## 15. 网关离线暂存（spool）
+
+### 15.1 暂存只在独立消息总线下生效；RabbitMQ 必须开启 publisher confirm；状态消息不走暂存
+
+**问题**: 开了 `yudao.iot.gateway.spool.enabled=true` 但消息总线断开时消息直接丢；RabbitMQ 下补传的批量上报整包丢失或重复；设备上线消息在总线故障期间报错。
+
+**原因**: `yudao.iot.gateway.spool.*` 只在 Redis、Kafka、RocketMQ、RabbitMQ 消息总线（独立进程部署）下生效，Local 进程内总线不生效。RabbitMQ 补传走"确认发送"：`spring.rabbitmq.publisher-confirm-type` 必须为 `correlated` 且 `publisher-returns: true`（`yudao-server` 与网关两份 `application.yaml` 都要配），`yudao.iot.message-bus.confirm-timeout`（默认 10s）内未确认按未确认处理，暂存保留。补传 pack（批量上报）拆分出的消息沿用 pack 的 spoolTime、编号由 pack 编号稳定派生，发送需 broker 确认，失败时**整个 pack 不确认**等待重投（重投时同编号重发，依赖下游幂等）；状态消息（thing.state.update）不走暂存，`sendDeviceStateMessage` 在总线不可用时只记日志不阻断设备接入；暂存失败抛 1_051_004_000 且**不能确认设备**。
+
+**解决**: 生产环境消息总线避免用 local；RabbitMQ 链路确认上述三处配置齐全。补传语义：消息日志 ts 取网关接收时刻（不晚于当前时间）、不自动回复、不强制上线、不触发场景联动、最后上报时间只增不减（Redis `putAllIfLater`/`updateIfLater`），排查"设备忽然离线/活跃时间倒退"时先确认是否为补传消息。

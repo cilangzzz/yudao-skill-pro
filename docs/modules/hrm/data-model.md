@@ -889,7 +889,7 @@ cn.iocoder.yudao.framework.mybatis.core.dataobject.BaseDO（抽象基类，yudao
 | upperLimitScore | BigDecimal | upper_limit_score | 分数上限（decimal(10,2)，默认 100.00） |
 | dimensionCount | Integer | dimension_count | 维度数量（默认 0） |
 | quotaCount | Integer | quota_count | 指标数量（默认 0） |
-| dimensions | List\<Dimension\> | dimensions | 考核维度配置，JacksonTypeHandler 存 JSON（varchar(20000)，NOT NULL）。Dimension 内嵌：name、quotaType（枚举 HrmPerformanceQuotaTypeEnum）、weight、remark、allowEdit 是否允许员工编辑、quotas 考核指标列表。Quota 内嵌：name、illustrate、standard 评分标准、weight、scoreType（枚举 HrmPerformanceQuotaScoreTypeEnum）。另有 AssessmentConfig 快照结构（name + scoreCalculation + upperLimitType + upperLimitScore + dimensions）供计划引用时整体快照 |
+| dimensions | List\<Dimension\> | dimensions | 考核维度配置，JacksonTypeHandler 存 JSON（varchar(20000)，NOT NULL）。Dimension 内嵌：name、quotaType（枚举 HrmPerformanceQuotaTypeEnum）、weight、remark、allowEdit 是否允许员工编辑、quotas 考核指标列表。Quota 内嵌：name、illustrate、standard 评分标准、weight、scoreType（枚举 HrmPerformanceQuotaScoreTypeEnum，1 直接输入 / 2 完成率）、targetValue 默认目标值（完成率指标必须是大于 0 的数字）。另有 AssessmentConfig 快照结构（name + scoreCalculation + upperLimitType + upperLimitScore + dimensions）供计划引用时整体快照 |
 | status | Integer | status | 状态（CommonStatusEnum，默认 0） |
 
 **继承**: BaseDO
@@ -1046,7 +1046,7 @@ cn.iocoder.yudao.framework.mybatis.core.dataobject.BaseDO（抽象基类，yudao
 | description | String | description | 指标说明（varchar(1000)） |
 | standard | String | standard | 评分标准（varchar(1000)） |
 | weight | BigDecimal | weight | 指标权重（decimal(10,2)，默认 100.00） |
-| scoreType | Integer | score_type | 评分类型（枚举 HrmPerformanceQuotaScoreTypeEnum） |
+| scoreType | Integer | score_type | 评分类型（枚举 HrmPerformanceQuotaScoreTypeEnum，1 直接输入 / 2 完成率；完成率得分 = min(实际值/目标值, 1) × 统一评分上限） |
 | targetValue | String | target_value | 目标值（varchar(1000)） |
 | actualValue | String | actual_value | 实际值（varchar(1000)） |
 | selfScore | BigDecimal | self_score | 自评汇总分（decimal(10,2)，默认 0.00） |

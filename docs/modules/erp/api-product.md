@@ -173,6 +173,49 @@
 
 **业务逻辑**: 1. 将分页参数 pageSize 设置为 PAGE_SIZE_NONE；2. 调用 getProductVOPage 查询全部（含分类/单位名称回填）；3. ExcelUtils.write 输出"产品.xls"。
 
+### 1.8 获得产品导入模板
+
+- **路径**: GET /erp/product/get-import-template
+- **权限**: 已认证（无 @PreAuthorize）
+- **说明**: 下载产品导入 Excel 模板（产品导入模板.xls），模板内置两条示例数据
+
+**请求参数**: 无
+
+**响应**: Excel 文件流（ErpProductImportExcelVO 为模板行结构）
+
+**模板列**: 产品条码、产品名称、规格、单位、采购价格、销售价格、最低价格、分类编码、分类名称、备注、状态（字典转换）、保质期天数、重量kg
+
+**业务逻辑**: 1. 在 Controller 中手工构造两条示例数据（分类编码/分类名称/单位名称需按系统已有数据填写，分类编码与分类名称至少填一个）；2. ExcelUtils.write 输出模板文件。
+
+### 1.9 导入产品
+
+- **路径**: POST /erp/product/import
+- **权限**: erp:product:create
+- **说明**: 按 Excel 批量导入产品，按条码判重，返回创建/更新成功与失败明细
+
+**请求参数**: multipart/form-data
+
+| 参数 | 类型 | 必填 | 说明 |
+|-----|------|-----|------|
+| file | MultipartFile | 是 | Excel 文件（列结构同 1.8 模板） |
+| updateSupport | Boolean | 否 | 是否支持更新已存在条码的产品，默认 false |
+
+**响应**: CommonResult&lt;ErpImportRespVO&gt;
+
+| 字段 | 类型 | 说明 |
+|-----|------|------|
+| createNames | List&lt;String&gt; | 创建成功的产品名称数组 |
+| updateNames | List&lt;String&gt; | 更新成功的产品名称数组 |
+| failureNames | Map&lt;String, String&gt; | 导入失败集合，key 为产品名称（或条码/行号），value 为失败原因 |
+
+**业务逻辑**: 1. ExcelUtils.read 解析为 ErpProductImportExcelVO 列表；2. 调用 importProductList(list, updateSupport)：整方法 @Transactional，空列表抛 1_030_700_000（导入列表不能为空）；逐行校验名称/条码必填，分类按「编码优先唯一定位，仅填名称且同名分类存在多条时报『存在多条，请填写产品分类编码』」定位，单位按名称匹配；按条码判重，已存在且 updateSupport=false 记入 failureNames；状态为空默认启用；单行失败 catch ServiceException 记入 failureNames 后继续处理后续行（逐行等值查询，避免 IN 超 1000）。
+
+**错误码**:
+
+| 错误码 | 说明 |
+|-------|------|
+| 1_030_700_000 | 导入列表不能为空 |
+
 ---
 
 ## 2. 产品分类管理（/erp/product-category）
@@ -317,6 +360,43 @@
 
 **业务逻辑**: 1. 按条件查询全部分类 DO；2. BeanUtils 批量转换为 RespVO；3. ExcelUtils.write 输出"产品分类.xls"。
 
+### 2.8 获得产品分类导入模板
+
+- **路径**: GET /erp/product-category/get-import-template
+- **权限**: 已认证（无 @PreAuthorize）
+- **说明**: 下载产品分类导入 Excel 模板（产品分类导入模板.xls），模板内置根分类与子分类两条示例
+
+**请求参数**: 无
+
+**响应**: Excel 文件流（ErpProductCategoryImportExcelVO 为模板行结构）
+
+**模板列**: 父分类编码（留空表示根分类）、分类编码、分类名称、分类排序、状态（字典转换）
+
+**业务逻辑**: 1. 手工构造两条示例数据（父分类 + 子分类）；2. ExcelUtils.write 输出模板文件。
+
+### 2.9 导入产品分类
+
+- **路径**: POST /erp/product-category/import
+- **权限**: erp:product-category:create
+- **说明**: 按 Excel 批量导入产品分类，按分类编码判重，父分类按编码定位
+
+**请求参数**: multipart/form-data
+
+| 参数 | 类型 | 必填 | 说明 |
+|-----|------|-----|------|
+| file | MultipartFile | 是 | Excel 文件（列结构同 2.8 模板） |
+| updateSupport | Boolean | 否 | 是否支持更新已存在编码的分类，默认 false |
+
+**响应**: CommonResult&lt;ErpImportRespVO&gt; — 结构同 1.9（key 为分类名称或编码/行号）
+
+**业务逻辑**: 1. 调用 importProductCategoryList(list, updateSupport)：整方法 @Transactional，空列表抛 1_030_700_000；逐行校验分类名称/编码必填；父分类编码留空按根分类（PARENT_ID_ROOT）处理，非空则按编码查父分类（不存在记入 failureNames）；按分类编码判重，已存在且 updateSupport=false 记入 failureNames；校验同一父分类下名称唯一（同名分类存在且非自身时记入 failureNames）；状态为空默认启用；单行失败 catch ServiceException 后继续处理。
+
+**错误码**:
+
+| 错误码 | 说明 |
+|-------|------|
+| 1_030_700_000 | 导入列表不能为空 |
+
 ---
 
 ## 3. 产品单位管理（/erp/product-unit）
@@ -449,3 +529,40 @@
 **响应**: Excel 文件流（ErpProductUnitRespVO 为导出行结构）
 
 **业务逻辑**: 1. 将分页参数 pageSize 设置为 PAGE_SIZE_NONE；2. 分页查询单位 DO 列表；3. BeanUtils 批量转换为 RespVO 后 ExcelUtils.write 输出"产品单位.xls"。
+
+### 3.8 获得产品单位导入模板
+
+- **路径**: GET /erp/product-unit/get-import-template
+- **权限**: 已认证（无 @PreAuthorize）
+- **说明**: 下载产品单位导入 Excel 模板（产品单位导入模板.xls），模板内置两条示例
+
+**请求参数**: 无
+
+**响应**: Excel 文件流（ErpProductUnitImportExcelVO 为模板行结构）
+
+**模板列**: 单位名称、状态（字典转换）
+
+**业务逻辑**: 1. 手工构造两条示例数据；2. ExcelUtils.write 输出模板文件。
+
+### 3.9 导入产品单位
+
+- **路径**: POST /erp/product-unit/import
+- **权限**: erp:product-unit:create
+- **说明**: 按 Excel 批量导入产品单位，按单位名称判重
+
+**请求参数**: multipart/form-data
+
+| 参数 | 类型 | 必填 | 说明 |
+|-----|------|-----|------|
+| file | MultipartFile | 是 | Excel 文件（列结构同 3.8 模板） |
+| updateSupport | Boolean | 否 | 是否支持更新已存在名称的单位，默认 false |
+
+**响应**: CommonResult&lt;ErpImportRespVO&gt; — 结构同 1.9
+
+**业务逻辑**: 1. 调用 importProductUnitList(list, updateSupport)：整方法 @Transactional，空列表抛 1_030_700_000；逐行校验单位名称必填；按单位名称判重（selectByName），已存在且 updateSupport=false 记入 failureNames，已存在且 updateSupport=true 走更新（更新时校验名称唯一排除自身）；状态为空默认启用；单行失败 catch ServiceException 后继续处理。
+
+**错误码**:
+
+| 错误码 | 说明 |
+|-------|------|
+| 1_030_700_000 | 导入列表不能为空 |

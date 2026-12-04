@@ -243,11 +243,53 @@ public interface ErpStockMapper extends BaseMapperX<ErpStockDO> {
 | 1_030_101_001 | 采购订单({})已审核，无法删除 | PURCHASE_ORDER_DELETE_FAIL_APPROVE |
 | 1_030_101_003 | 审核失败，只有未审核的采购订单才能审核 | PURCHASE_ORDER_APPROVE_FAIL |
 | 1_030_404_000 | 操作失败，产品({})所在仓库({})的库存：{}，小于变更数量：{} | STOCK_COUNT_NEGATIVE |
+| 1_030_700_000 | 导入列表不能为空 | ERP_IMPORT_LIST_IS_EMPTY |
 
 ### 统一响应
 
 - 成功：`CommonResult.success(data)`
 - 失败：`throw exception(ERROR_CODE, args...)`
+
+### 框架能力：Excel 导入（v2026.11 新增）
+
+模块有两类导入语义，实现套路完全不同，扩展时先选对类型：
+
+**类型一：基础资料导入**（product/product-category/product-unit/supplier/customer/warehouse）——真实写库。固定三段式：
+
+1. Controller 两个端点：`GET /get-import-template`（无 @PreAuthorize，仅登录，手工构造 demo 行输出 `XxxImportExcelVO` 模板）+ `POST /import`（复用既有 `erp:{x}:create` 权限，`file` + `updateSupport`（默认 false）两个参数）。
+2. Service `importXxxList(list, updateSupport)` 方法统一模式：整方法 `@Transactional(rollbackFor = Exception.class)`；空列表抛 `ERP_IMPORT_LIST_IS_EMPTY`；逐行等值查询判存（注释明确避免 IN 超 1000）、状态为空默认启用、按名称/条码/编码等业务键判重（已存在且 `!updateSupport` 记入 failureNames，否则走更新）；单行失败 `catch (ServiceException ex)` 记入 `failureNames` 后继续处理后续行。
+3. 返回统一 `ErpImportRespVO`（`createNames` / `updateNames` / `failureNames`）。
+
+```java
+@Override
+@Transactional(rollbackFor = Exception.class)
+public ErpImportRespVO importProductUnitList(List<ErpProductUnitImportExcelVO> importList, boolean updateSupport) {
+    if (CollUtil.isEmpty(importList)) {
+        throw exception(ERP_IMPORT_LIST_IS_EMPTY);
+    }
+    ErpImportRespVO respVO = ErpImportRespVO.builder()
+            .createNames(new ArrayList<>()).updateNames(new ArrayList<>())
+            .failureNames(new LinkedHashMap<>()).build();
+    for (int i = 0; i < importList.size(); i++) {
+        // ... 逐行校验 + 按名称判重 + 创建/更新；单行 catch ServiceException 记 failureNames
+    }
+    return respVO;
+}
+```
+
+**类型二：单据明细导入**（purchase-order/sale-order/stock-in/stock-out/stock-move/stock-check）——**不写库**，只解析 Excel 返回 `ErpProductItemImportRespVO.rows` 供前端回填明细表单（接口签名上的 `updateSupport` 参数被接受但实际未使用）。六类单据共用一个通用解析服务 `ErpProductItemImportService`，按明细 VO 类型识别场景：
+
+```java
+// 各单据明细导入 VO 继承契约父类 ErpProductItemImportVO（只承载数据契约，不声明 @ExcelProperty）
+boolean taxMode  = item instanceof ErpPurchaseOrderItemImportExcelVO || item instanceof ErpSaleOrderItemImportExcelVO; // 订单类：taxPrice = 产品总价 × 税率 / 100
+boolean checkMode  = item instanceof ErpStockCheckItemImportExcelVO;   // 盘点类：count = 实际库存 − 账面库存（账面后端实时查，actualCount 必填）
+boolean moveMode   = item instanceof ErpStockMoveItemImportExcelVO;    // 调拨类：调出/调入仓库都必须存在
+boolean singleWarehouse = item instanceof ErpStockInItemImportExcelVO || ... || checkMode; // 出入库/盘点类：单仓库列
+```
+
+解析要点：产品条码必填（批量按条码查产品 Map，条码不存在记入 failureNames）；仓库按名称批量解析（`getWarehouseMapByNames`）；账面库存有仓库按「产品 + 仓库」查、无仓库（订单类）按产品汇总查；产品单价为空取产品采购价；订单类额外计算 `totalProductPrice` / `taxPrice` / `totalPrice`。新增可导入单据类型时：继承 `ErpProductItemImportVO` 定义 ImportExcelVO → Controller 加模板/导入两端点 → 在 `ErpProductItemImportServiceImpl` 增加类型分支即可，无需新建解析服务。
+
+配套新增的按名称/条码等值查询方法（供导入逐行判存复用）：`ErpProductCategoryMapper.selectByCode/selectListByName`、`ErpProductMapper.selectByBarCode/selectListByBarCodes`、`ErpSupplierMapper.selectByName`、`ErpCustomerMapper.selectByName`、`ErpWarehouseMapper.selectByName/selectListByNames`，以及 Service 层 `getProductVOListByBarCodes/getProductVOMapByBarCodes`、`getProductCategoryByCode/getProductCategoryListByName`、`getProductUnitByName`、`getWarehouseListByNames/getWarehouseMapByNames`。
 
 ## 扩展指南
 
@@ -301,6 +343,7 @@ NEW_TYPE_CANCEL(91, "新业务类型（作废）")
 | 枚举与常量 | `yudao-module-erp/src/main/java/cn/iocoder/yudao/module/erp/enums/ErpAuditStatus.java` | 审核状态枚举，定义单据状态流转 |
 | 枚举与常量 | `yudao-module-erp/src/main/java/cn/iocoder/yudao/module/erp/enums/ErrorCodeConstants.java` | 错误码常量，定义所有业务异常 |
 | 枚举与常量 | `yudao-module-erp/src/main/java/cn/iocoder/yudao/module/erp/enums/stock/ErpStockRecordBizTypeEnum.java` | 库存记录业务类型枚举 |
+| 核心服务 | `yudao-module-erp/src/main/java/cn/iocoder/yudao/module/erp/service/common/ErpProductItemImportServiceImpl.java` | 通用单据明细 Excel 导入解析服务，按明细 VO 类型识别六类单据场景 |
 | 核心服务 | `yudao-module-erp/src/main/java/cn/iocoder/yudao/module/erp/service/purchase/ErpPurchaseOrderServiceImpl.java` | 采购订单服务实现，展示标准业务流程 |
 | 核心服务 | `yudao-module-erp/src/main/java/cn/iocoder/yudao/module/erp/service/stock/ErpStockServiceImpl.java` | 库存服务实现，展示库存增量更新 |
 | 核心服务 | `yudao-module-erp/src/main/java/cn/iocoder/yudao/module/erp/service/stock/ErpStockRecordServiceImpl.java` | 库存记录服务，管理库存变动明细 |
@@ -309,6 +352,7 @@ NEW_TYPE_CANCEL(91, "新业务类型（作废）")
 | 数据访问 | `yudao-module-erp/src/main/java/cn/iocoder/yudao/module/erp/dal/dataobject/stock/ErpStockDO.java` | 库存 DO，展示库存表设计 |
 | 数据访问 | `yudao-module-erp/src/main/java/cn/iocoder/yudao/module/erp/dal/dataobject/stock/ErpStockRecordDO.java` | 库存记录 DO，展示库存明细设计 |
 | 业务对象 | `yudao-module-erp/src/main/java/cn/iocoder/yudao/module/erp/service/stock/bo/ErpStockRecordCreateReqBO.java` | 库存记录创建请求 BO，展示值对象设计 |
+| 通用 VO | `yudao-module-erp/src/main/java/cn/iocoder/yudao/module/erp/controller/admin/common/vo/ErpImportRespVO.java` | 通用导入响应 VO（createNames/updateNames/failureNames/rows），基础资料与单据明细两类导入共用 |
 | 控制器 | `yudao-module-erp/src/main/java/cn/iocoder/yudao/module/erp/controller/admin/purchase/ErpPurchaseOrderController.java` | 采购订单控制器，展示标准 Controller 设计 |
 
 ## 领域模型
@@ -358,6 +402,7 @@ cn.iocoder.yudao.module.erp
 │   ├── stock/           # 库存域（库存、仓库、入库、出库、调拨、盘点、记录）
 │   ├── finance/         # 财务域（账户、付款、收款）
 │   ├── product/         # 产品域（产品、分类、单位）
+│   ├── common/          # 通用服务（单据明细 Excel 导入解析 ErpProductItemImportService）
 │   └── statistics/      # 统计服务（采购统计、销售统计）
 └── dal/                 # 数据访问层
     ├── dataobject/      # DO 实体类（按业务域分包）

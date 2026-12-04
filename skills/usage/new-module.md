@@ -1213,7 +1213,7 @@ public interface ErrorCodeConstants {
 | yudao-module-pay | 单模块模式 | 支付、退款、钱包 |
 | yudao-module-member | 单模块模式 | 会员、积分、等级 |
 | yudao-module-bpm | 单模块模式 | 工作流 |
-| yudao-module-ai | 单模块模式 | AI 大模型 |
+| yudao-module-ai1-springai | 单模块模式 | AI Agent 平台（Spring AI） |
 | yudao-module-mp | 单模块模式 | 微信公众号 |
 | yudao-module-report | 单模块模式 | 报表 |
 | yudao-module-mall | 多子模块模式 | 商城（product/promotion/trade/statistics） |

@@ -1,6 +1,6 @@
 # IoT 物联网模块 (iot)
 
-> 提供设备接入、产品/物模型管理、消息上下行、设备影子、原始字节透传、产品级 JS 数据解析脚本、OTA 升级、规则引擎与告警的一站式物联网平台，采用 biz/core/gateway 三子模块 + MySQL/时序库（TDengine 或 IoTDB）双存储架构。
+> 提供设备接入、产品/物模型管理、消息上下行、设备影子、原始字节透传、产品级 JS 数据解析脚本、Modbus/OPC UA 接入、北向 OPC UA Server 数据服务、网关离线暂存补传、OTA 升级、规则引擎与告警的一站式物联网平台，采用 biz/core/gateway 三子模块 + MySQL/时序库（TDengine、IoTDB 或 QuestDB）双存储架构。
 
 ## 模块概述
 
@@ -8,22 +8,23 @@
   - `yudao-module-iot-biz`: 管理后台业务（Controller/Service/DAL），打包进 yudao-server
   - `yudao-module-iot-core`: biz 与 gateway 共享的消息总线、DTO、协议枚举
   - `yudao-module-iot-gateway`: 设备接入网关（独立 Spring Boot 进程），负责编解码与协议接入
-- **业务定位**: 面向管理后台的 IoT 平台能力，覆盖产品与物模型（TSL）定义、设备全生命周期管理、设备消息上下行与日志存储、设备影子、原始字节透传、产品级数据解析脚本（JS）、Modbus 采集配置、OTA 固件升级、场景联动/数据流转规则引擎、告警配置与记录、以及设备/消息数据统计。
-- **技术栈**: Spring Boot 2.7.18（JDK8 分支，javax.* 风格）/ MyBatis-Plus / Swagger v3（springdoc）/ TDengine（taos-jdbcdriver 3.10.0）或 Apache IoTDB（iotdb-jdbc 2.0.8，通过 `yudao.iot.storage.type` 二选一，存储设备消息与属性时序数据）/ Redis（最新属性、设备影子读缓存、serverId、网关存活标记）/ Vert.x 4.5.26（网关 MQTT/TCP/UDP/WebSocket）/ Eclipse Californium 3.14.0（CoAP）/ j2mod 3.4.0（Modbus）/ Eclipse Paho MQTT / Mozilla Rhino 1.7.15.1（产品数据解析脚本 JS 引擎）/ RocketMQ、Kafka、RabbitMQ（消息总线可选实现，optional 依赖）
+- **业务定位**: 面向管理后台的 IoT 平台能力，覆盖产品与物模型（TSL）定义、设备全生命周期管理、设备消息上下行与日志存储、设备影子、原始字节透传、产品级数据解析脚本（JS）、Modbus 采集配置、OPC UA 双端接入（设备侧 Client 采集 + 北向 Server 只读数据服务）、网关离线暂存（spool）补传、OTA 固件升级、场景联动/数据流转规则引擎、告警配置与记录、以及设备/消息数据统计。
+- **技术栈**: Spring Boot 2.7.18（JDK8 分支，javax.* 风格）/ MyBatis-Plus / Swagger v3（springdoc）/ TDengine（taos-jdbcdriver 3.10.0）或 Apache IoTDB（iotdb-jdbc 2.0.8）或 QuestDB（postgresql 驱动经 PGWire 访问，三者通过 `yudao.iot.storage.type` 三选一，存储设备消息与属性时序数据）/ Redis（最新属性、设备影子读缓存、serverId、网关存活标记）/ Vert.x 4.5.36（网关 MQTT/TCP/UDP/WebSocket）/ Eclipse Californium 3.14.0（CoAP）/ j2mod 3.4.0（Modbus）/ yudao-milo-jdk8-sdk-client/server 1.2.0-RC3-preview-20261123-jdk8（Eclipse Milo JDK8 移植版，OPC UA）/ Eclipse Paho MQTT / Mozilla Rhino 1.7.15.1（产品数据解析脚本 JS 引擎）/ SQLite（网关离线暂存 spool）/ RocketMQ、Kafka、RabbitMQ（消息总线可选实现，optional 依赖）
 
 ## 设计原则
 
 | 原则 | 说明 |
 |-----|------|
 | 三子模块分层 | biz（管理业务）与 gateway（协议网关）通过 core 提供的消息总线 + HTTP API 通信，可独立部署、互不耦合；通过 Maven `exec` classifier 产出 `-exec.jar` 支持「网关 + biz 合并部署」到同一进程 |
-| 双存储引擎 | MySQL 存业务数据；时序数据由 `yudao.iot.storage.type` 二选一：`tdengine`（默认）存设备消息超级表 `device_message` 与按产品编号建属性超级表 `product_property_{productId}`，或 `iotdb`（Apache IoTDB，表 `device_message` / `product_property_{productId}`）；Redis 缓存设备最新属性、设备影子读缓存（60s）、网关 serverId 与网关协议实例存活标记 |
+| 双存储引擎 | MySQL 存业务数据；时序数据由 `yudao.iot.storage.type` 三选一：`tdengine`（默认）存设备消息超级表 `device_message` 与按产品编号建属性超级表 `product_property_{productId}`，或 `iotdb`（Apache IoTDB，表 `device_message` / `product_property_{productId}`），或 `questdb`（QuestDB，经 PostgreSQL PGWire 协议访问，消息身份与 TDengine 一致 `(deviceId, ts, id)` + DEDUP UPSERT）；Redis 缓存设备最新属性、设备影子读缓存（60s）、网关 serverId 与网关协议实例存活标记 |
 | 消息总线驱动 | 设备消息经 core 的 messagebus（spring-event / redis stream / rocketmq / kafka / rabbitmq 可选）在 gateway 与 biz 间流转，上下行统一为 `IotDeviceMessage`；合并部署时可走本地消息总线 |
 | 物模型驱动 | TSL 定义属性/服务/事件，设备消息 method（Alink 风格如 `thing.property.post`）与物模型 identifier 对齐，属性表结构由物模型同步生成 |
 | 设备影子 | DB 为权威数据源（`iot_device_shadow`），Redis 60s 读缓存，version 乐观锁（3 次重试），单设备属性上限 128，version=-1 清空；设备侧 `thing.shadow.update`（内层 get/update），回复走 `thing/shadow/update_reply` |
 | 原始字节透传 | `IotDeviceMessage.raw` 以 Base64 承载原始字节；上行 `thing.raw.post`（仅网关 raw 入口）、下行 `thing.raw.push`；通用协议 1~4096 字节，Modbus 额外校验请求 PDU（5~253 字节）；HTTP/CoAP 不支持 raw 下行，raw 不自动回复 |
 | 产品级数据解析脚本 | 产品可配置 JS 脚本（Rhino 引擎）实现 decode/encode，把非 Alink 报文转换为标准消息；脚本 32KB 上限、deadline 2000ms、execBudget 500ms、maxInstructions 100 万、超时熔断，非安全沙箱 |
 | 事务化设备状态 | 状态变更消息按事件时间截断到秒、按条件 UPDATE，规则在状态事务内执行，数据访问异常随事务回滚 |
-| 多协议插件化网关 | 网关以 `IotProtocol` 接口 + `IotProtocolManager` 管理多协议实例（MQTT/EMQX/CoAP/HTTP/TCP/UDP/WebSocket/Modbus），按配置启停；网关与 biz 通过 keep-alive RPC 上报存活 |
+| 多协议插件化网关 | 网关以 `IotProtocol` 接口 + `IotProtocolManager` 管理多协议实例（MQTT/EMQX/CoAP/HTTP/TCP/UDP/WebSocket/Modbus/OPC UA Client/OPC UA Server），按配置启停；网关与 biz 通过 keep-alive RPC 上报存活 |
+| 网关离线暂存 | 消息总线不可用时，各协议的属性/事件/批量上报可暂存到本地 SQLite（spool，`yudao.iot.gateway.spool.*`，默认关闭），恢复后补传；补传消息沿用网关接收时刻作为日志时间、不自动回复、不强制上线、不触发场景联动，最后上报时间只增不减 |
 | 规则引擎策略化 | 场景联动的触发器/条件/动作均为策略接口，由 MatcherManager/Action 注册分发，便于扩展新类型 |
 | 多租户与权限 | 核心表（device/product/modbus/scene_rule/device_shadow）继承 TenantBaseDO 支持租户隔离，admin 接口以 `iot:xxx:yyy` 权限标识鉴权 |
 
@@ -37,6 +38,7 @@
 | 设备影子 | 设备上报状态（reported）与管理端期望状态（desired）的存取与重置，版本乐观锁与 Redis 读缓存 | IotDeviceShadowDO |
 | 设备通信 | 设备消息上下行/消息对分页/模拟发送、属性最新值与历史查询（时序库）、原始字节透传收发 | IotDeviceMessageDO、IotDevicePropertyDO |
 | Modbus 接入 | 设备 Modbus 连接配置（Client/Server 模式）与寄存器点位配置（含 bitIndex 位读取、最小轮询间隔） | IotDeviceModbusConfigDO、IotDeviceModbusPointDO |
+| OPC UA 接入 | 设备侧 OPC UA Client：连接配置与采集点位配置（轮询/订阅，只读采集、属性设置写入需点位可写）；北向 OPC UA Server：租户级配置与只读节点（凭据别名隔离，口令不落库） | IotDeviceOpcUaConfigDO、IotDeviceOpcUaPointDO、IotOpcUaServerConfigDO、IotOpcUaServerNodeDO |
 | OTA 升级 | 固件管理、升级任务（全量/指定设备）、升级记录与进度 | IotOtaFirmwareDO、IotOtaTaskDO、IotOtaTaskRecordDO |
 | 规则引擎 | 场景联动（触发器/条件/动作）、数据流转规则与数据目的（9 种类型） | IotSceneRuleDO、IotDataRuleDO、IotDataSinkDO |
 | 告警管理 | 告警配置（短信/邮件/站内信通知）、告警记录查询与处理 | IotAlertConfigDO、IotAlertRecordDO |
@@ -140,7 +142,33 @@ IotDeviceModbusPointController — `@RequestMapping("/iot/device-modbus-point")`
 |---------|---------|------|---------|
 | /iot/device/message/page | GET | 获得设备消息分页（支持按是否透传 raw 过滤） | iot:device:message-query |
 | /iot/device/message/pair-page | GET | 获得设备消息对分页（请求-回复配对） | iot:device:message-query |
-| /iot/device/message/send | POST | 发送消息（可用于设备模拟；`thing.raw.push` 透传下发额外要求 `iot:device:message-raw-send`，`thing.raw.post` 不允许模拟） | iot:device:message-send（raw 下发追加 iot:device:message-raw-send） |
+| /iot/device/message/send | POST | 发送消息（可用于设备模拟；`thing.raw.push` 透传下发额外要求 `iot:device:message-raw-send`，`thing.raw.post` 不允许模拟；OPC UA 设备只接受 `thing.property.set`） | iot:device:message-send（raw 下发追加 iot:device:message-raw-send） |
+
+### OPC UA 接入 (IotDeviceOpcUaConfigController / IotDeviceOpcUaPointController / IotOpcUaServerConfigController / IotOpcUaServerNodeController)
+
+接口详情见 [api-opcua.md](api-opcua.md)。
+
+| 接口路径 | HTTP方法 | 说明 | 权限标识 |
+|---------|---------|------|---------|
+| /iot/device-opc-ua-config/save | POST | 保存设备 OPC UA 连接配置 | iot:device:update |
+| /iot/device-opc-ua-config/get | GET | 获得设备 OPC UA 连接配置 | iot:device:query |
+| /iot/device-opc-ua-point/create | POST | 创建设备 OPC UA 点位配置 | iot:device:update |
+| /iot/device-opc-ua-point/update | PUT | 更新设备 OPC UA 点位配置 | iot:device:update |
+| /iot/device-opc-ua-point/delete | DELETE | 删除设备 OPC UA 点位配置 | iot:device:update |
+| /iot/device-opc-ua-point/get | GET | 获得设备 OPC UA 点位配置 | iot:device:query |
+| /iot/device-opc-ua-point/page | GET | 获得设备 OPC UA 点位配置分页 | iot:device:query |
+| /iot/opc-ua-server-config/create | POST | 创建 OPC UA Server 配置 | iot:opc-ua-server:create |
+| /iot/opc-ua-server-config/update | PUT | 更新 OPC UA Server 配置 | iot:opc-ua-server:update |
+| /iot/opc-ua-server-config/delete | DELETE | 删除 OPC UA Server 配置 | iot:opc-ua-server:delete |
+| /iot/opc-ua-server-config/get | GET | 获得 OPC UA Server 配置 | iot:opc-ua-server:query |
+| /iot/opc-ua-server-config/page | GET | 获得 OPC UA Server 配置分页 | iot:opc-ua-server:query |
+| /iot/opc-ua-server-node/create | POST | 创建 OPC UA Server 节点 | iot:opc-ua-server:update |
+| /iot/opc-ua-server-node/update | PUT | 更新 OPC UA Server 节点 | iot:opc-ua-server:update |
+| /iot/opc-ua-server-node/delete | DELETE | 删除 OPC UA Server 节点 | iot:opc-ua-server:update |
+| /iot/opc-ua-server-node/get | GET | 获得 OPC UA Server 节点 | iot:opc-ua-server:query |
+| /iot/opc-ua-server-node/page | GET | 获得 OPC UA Server 节点分页 | iot:opc-ua-server:query |
+| /rpc-api/iot/opc-ua/config-list | POST | 获取 OPC UA 设备配置列表（网关 RPC，PermitAll） | 内部 RPC |
+| /rpc-api/iot/opc-ua-server/config-list | POST | 获取 OPC UA Server 配置列表（网关 RPC，PermitAll） | 内部 RPC |
 
 ### 设备影子 (IotDeviceShadowController)
 
@@ -283,6 +311,10 @@ IotSceneRuleController — `@RequestMapping("/iot/scene-rule")`
 | iot_device_shadow | 设备影子 | TenantBaseDO | deviceId、productId、productKey、deviceName、reported（JSON）、desired（JSON）、metadata（JSON：desired/reported 各属性时间戳）、version（乐观锁）、shadowTime（epoch 秒）、status |
 | iot_device_modbus_config | 设备 Modbus 连接配置 | TenantBaseDO | deviceId、productId、ip、port、slaveId、mode、frameFormat、timeout、retryInterval、status |
 | iot_device_modbus_point | 设备 Modbus 点位配置 | TenantBaseDO | deviceId、thingModelId、identifier、functionCode（FC01-04）、registerAddress、registerCount、bitIndex、byteOrder、rawDataType、scale、pollInterval |
+| iot_device_opc_ua_config | 设备 OPC UA 连接配置 | TenantBaseDO | deviceId、endpointUrl（opc.tcp://）、securityPolicy、securityMode、authType、credentialAlias（凭据别名，口令不落库）、timeout、retryInterval、status |
+| iot_device_opc_ua_point | 设备 OPC UA 点位配置 | TenantBaseDO | deviceId、thingModelId、nodeId、collectMode（1轮询/2订阅）、collectInterval、writable（默认 false）、status |
+| iot_opc_ua_server_config | OPC UA Server 配置（北向只读数据服务） | TenantBaseDO | name（地址空间文件夹名）、credentialAlias（跨租户全局唯一）、maxSessions、maxSubscriptionsPerSession、maxMonitoredItemsPerSession、status |
+| iot_opc_ua_server_node | OPC UA Server 节点（只读） | TenantBaseDO | configId、deviceId、thingModelId、browseName（配置内唯一）、status |
 | iot_ota_firmware | OTA 固件 | BaseDO | name、version、productId、fileUrl、fileSize、fileDigestAlgorithm、fileDigestValue |
 | iot_ota_task | OTA 升级任务 | BaseDO | name、firmwareId、status、deviceScope、deviceTotalCount、deviceSuccessCount |
 | iot_ota_task_record | OTA 升级记录 | BaseDO | firmwareId、taskId、deviceId、fromFirmwareId、status、progress、description |
@@ -303,10 +335,10 @@ IotSceneRuleController — `@RequestMapping("/iot/scene-rule")`
 | 策略模式 | service/rule/scene/matcher/trigger（IotSceneRuleTriggerMatcher 5 个实现）+ matcher/condition（IotSceneRuleConditionMatcher 3 个实现）+ IotSceneRuleMatcherManager | 场景联动按触发类型（属性上报/事件上报/状态变更/服务调用/定时）与条件类型分发到对应匹配器 |
 | 策略模式 | service/rule/scene/action（IotSceneRuleAction 4 个实现：设备服务调用、属性设置、告警触发、告警恢复） | 场景动作按动作类型策略化执行 |
 | 策略模式（多态配置） | dal/dataobject/rule/config：IotAbstractDataSinkConfig 抽象类 + 9 个子类，@JsonTypeInfo 按 type 反序列化 | 数据流转目的同一字段 config 适配 HTTP/TCP/WebSocket/MQTT/DB/Redis/RocketMQ/RabbitMQ/Kafka |
-| 插件化策略 | yudao-module-iot-gateway 的 protocol 包：IotProtocol 接口 + IotProtocolManager（SmartLifecycle），MQTT/EMQX/CoAP/HTTP/TCP/UDP/WebSocket/Modbus（Client/Server）实现 | 网关按配置启停多协议接入实例 |
+| 插件化策略 | yudao-module-iot-gateway 的 protocol 包：IotProtocol 接口 + IotProtocolManager（SmartLifecycle），MQTT/EMQX/CoAP/HTTP/TCP/UDP/WebSocket/Modbus（Client/Server）/OPC UA Client（Milo 采集）/OPC UA Server（Milo 北向数据服务）实现 | 网关按配置启停多协议接入实例 |
 | 模板方法 | gateway/protocol/AbstractIotProtocolDownstreamSubscriber | 各协议下行消息订阅者的公共流程骨架 |
-| 观察者/发布订阅 | core messagebus + biz 的 mq 包：IotDeviceMessageProducer 发布，IotDeviceMessageSubscriber、IotDataRuleMessageSubscriber、IotSceneRuleMessageSubscriber 消费 | 设备消息驱动属性存储、规则引擎、场景联动 |
-| 策略模式（多存储实现） | biz 的 dal/tdengine（IotDeviceMessageTDengineDAO、IotDevicePropertyTDengineDAO）与 dal/iotdb（IotDeviceMessageIoTDBDAO、IotDevicePropertyIoTDBDAO），由 framework/storage/config/IotStorageConfiguration 按 `yudao.iot.storage.type` 装配 | 同一消息/属性存储接口适配 TDengine 与 IoTDB 两种时序库 |
+| 观察者/发布订阅 | core messagebus + core 的 mq/producer 包：IotDeviceMessageProducer 发布（上行 `iot_device_message`，下行 `iot_device_message_{serverId}`），biz 的 mq 包三个订阅者 IotDeviceMessageSubscriber、IotDataRuleMessageSubscriber、IotSceneRuleMessageSubscriber 消费 | 设备消息驱动属性存储、规则引擎、场景联动 |
+| 策略模式（多存储实现） | biz 的 dal/tdengine（IotDeviceMessageTDengineDAO、IotDevicePropertyTDengineDAO）、dal/iotdb（IotDeviceMessageIoTDBDAO、IotDevicePropertyIoTDBDAO）与 dal/questdb（IotDeviceMessageQuestDBDAO、IotDevicePropertyQuestDBDAO），由 framework/storage 按 `yudao.iot.storage.type` 装配 | 同一消息/属性存储接口适配 TDengine、IoTDB 与 QuestDB 三种时序库 |
 | 脚本引擎（策略 + 预算） | core/script：IotScriptExecutor 接口 + IotRhinoScriptExecutor（Rhino 实现），IotScriptUtils、IotScriptBudget、IotScriptRuntime 负责预算/超时/熔断 | 执行产品级 JS 数据解析脚本的 decode/encode |
 
 ## 依赖关系
@@ -331,6 +363,8 @@ biz 侧实现 `cn.iocoder.yudao.module.iot.core.biz.IotDeviceCommonApi`（实现
 | IotDeviceCommonApi | registerDevice（设备动态注册） | yudao-module-iot-gateway |
 | IotDeviceCommonApi | registerSubDevices（网关子设备批量注册） | yudao-module-iot-gateway |
 | IotDeviceCommonApi | getModbusDeviceConfigList（获取 Modbus 设备配置与点位） | yudao-module-iot-gateway |
+| IotDeviceCommonApi | getOpcUaDeviceConfigList（获取 OPC UA 设备配置与启用点位，口令不入库只回凭据别名；对应 `/rpc-api/iot/opc-ua/config-list`） | yudao-module-iot-gateway |
+| IotDeviceCommonApi | getOpcUaServerConfigList（获取启用的 OPC UA Server 配置与节点；对应 `/rpc-api/iot/opc-ua-server/config-list`） | yudao-module-iot-gateway |
 | IotDeviceCommonApi | keepAliveGatewayServers（网关协议实例存活上报，写入 `iot:gateway_server:{serverId}`，供离线检查任务使用） | yudao-module-iot-gateway |
 
 > `keepAliveGatewayServers` 对应内部 HTTP 接口 `/rpc-api/iot/gateway-server/keep-alive`（@PermitAll + @TenantIgnore），返回是否全部续期成功。
@@ -339,6 +373,7 @@ biz 侧实现 `cn.iocoder.yudao.module.iot.core.biz.IotDeviceCommonApi`（实现
 
 - [api-alert.md](api-alert.md) - 告警管理（告警配置 + 告警记录）
 - [api-device.md](api-device.md) - 设备管理（设备/分组/Modbus 配置/属性/消息）
+- [api-opcua.md](api-opcua.md) - OPC UA 接入（设备 Client 配置与点位 / 北向 Server 配置与节点 / 网关 RPC）
 - [api-shadow.md](api-shadow.md) - 设备影子（影子查询/期望状态/开关/重置）
 - [api-ota.md](api-ota.md) - OTA 升级（固件/升级任务/升级记录）
 - [api-product.md](api-product.md) - 产品管理（产品 + 产品分类）

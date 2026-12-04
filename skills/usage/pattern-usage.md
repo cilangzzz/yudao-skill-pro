@@ -12,8 +12,8 @@ references:
   reference_modules:
     - path: docs/modules/pay/code-patterns.md
       reason: "支付模块 - 工厂+策略+模板方法模式组合案例"
-    - path: docs/modules/ai/code-patterns.md
-      reason: "AI 模块 - 工厂+策略模式案例"
+    - path: docs/modules/ai1/code-patterns.md
+      reason: "AI 模块（ai1）- 工厂+策略模式案例"
     - path: docs/modules/infra/code-patterns.md
       reason: "基础设施模块 - 文件存储策略模式案例"
   usage_hint: "设计模式通常组合使用，参考 pay 模块的完整案例"
@@ -1317,7 +1317,7 @@ void test[NewType]() {
 |-----|-------|------|
 | pay | PayClientFactoryImpl | yudao-module-pay/.../pay/core/client/impl/PayClientFactoryImpl.java |
 | infra | FileClientFactory | yudao-module-infra/.../file/core/client/FileClientFactory.java |
-| ai | AiModelFactoryImpl | yudao-module-ai/.../framework/ai/core/model/AiModelFactoryImpl.java |
+| ai1 | AiModelFactoryImpl | yudao-module-ai1-springai/.../framework/ai/core/model/AiModelFactoryImpl.java |
 
 ### 策略模式实现位置
 

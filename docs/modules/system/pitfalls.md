@@ -1,6 +1,6 @@
 # 注意事项与已知坑点 (system)
 
-> 本文档汇总 system 模块在菜单权限、OAuth2 令牌生命周期、回调地址校验以及跨数据库兼容方面的已知坑点与升级注意事项。
+> 本文档汇总 system 模块在菜单权限、OAuth2 令牌生命周期、回调地址校验、短信验证码风控、社交登录配置、用户撤权以及跨数据库兼容方面的已知坑点与升级注意事项。
 
 ## 1. 菜单查询范围与超级管理员豁免
 
@@ -17,6 +17,7 @@
 - **仅当刷新令牌本身已过期时**，才会先删除该 `refresh_token` 名下的所有访问令牌，再删除刷新令牌，并抛出 401「刷新令牌已过期」。
 - **登出/吊销会级联清理**：删除访问令牌时（`POST /system/auth/logout`、`DELETE /system/oauth2/token`、`DELETE /system/oauth2-token/delete`、`DELETE /system/oauth2-token/delete-list`），除目标访问令牌外，还会删除**同一 `refresh_token` 名下的其它访问令牌**（MySQL + Redis），并删除该刷新令牌。其它刷新令牌下的访问令牌不受影响。
 - 影响面扩大：多标签页场景下任意一个标签页登出，会让其它标签页的访问令牌立即失效（刷新阶段保留、退出阶段收紧，是刻意的设计）。
+- 实现细节：登出时若该访问令牌不在按 refresh_token 查出的列表中，会补删（`removeAccessTokenListByRefreshToken` 增加 accessTokenDO 参数）；删除访问令牌按主键升序逐个 `deleteById`。
 
 ## 3. OAuth2 回调地址校验（破坏性变更）
 
@@ -64,3 +65,26 @@
 - 菜单接口实际路径为 `GET /system/menu/list`、`GET /system/menu/list-all-simple`（别名 `simple-list`），另有 `DELETE /system/menu/delete-list` 批量删除；不要沿用旧文档中的 `/system/menu/get-list`、`/system/menu/get-simple-list`。
 - 管理后台 Controller 位于 `controller.admin` 包，统一挂载在 `/admin-api` 前缀；`controller.app` 包下的 Controller 挂载在 `/app-api` 前缀（`WebProperties.adminApi` / `appApi`，按包路径 `**.controller.admin.**` / `**.controller.app.**` 匹配）。因此 App 端的字典与地区接口实际路径为 `GET /app-api/system/dict-data/type`、`GET /app-api/system/area/tree`、`GET /app-api/system/tenant/get-by-website`，与管理后台同名相对路径并不冲突。
 - 角色与菜单的接口详情已合并到 [api-permission.md](api-permission.md)（不再有独立的 `api-role.md` / `api-menu.md`）。
+
+## 8. 短信验证码风控（发送频控与校验次数）
+
+- **发送频率按场景隔离**：发送间隔按「手机号 + 场景」校验，同手机号刚发过登录验证码（scene=21）不会挡住注册（scene=5/22）、改密（scene=23）等其它场景；但**当日发送上限仍按手机号跨场景累计**，切换场景无法绕过每日额度。
+- **IP 维度限流按自然日 / 自然小时分桶**：Redis key 为 `sms_code_send_ip_count:{yyyyMMdd}:{ip}`（默认 20/日）与 `sms_code_send_ip_hour_count:{yyyyMMddHH}:{ip}`（默认 10/小时），跨手机号累计；通过 Lua 脚本原子预占，小时额度超限时会归还已占用的当日额度。额度配置在 `yudao.sms-code.send-maximum-quantity-per-ip-per-day / send-maximum-quantity-per-ip-per-hour`。
+- **校验错误次数与验证码同有效期**：只有该手机号该场景的**最后一个验证码**可校验；每次校验先经 Redis Lua 预占一次校验次数（`sms_code_validate_count:{id}`，默认上限 5，有效期同验证码），错误保留、正确归还，超限抛 `1_002_014_006`（验证码作废，须重新获取）；code 不匹配抛 `1_002_014_000`（验证码不存在）。
+- **核销为原子认领**：`useSmsCode` 改为 `updateByIdAndUsed` 按未使用条件原子更新，并发使用同一验证码只有一个请求成功，其余抛 `1_002_014_002`（验证码已使用）。
+- 新增会员手机号注册场景 `SmsSceneEnum.MEMBER_REGISTER(5)`，经 SmsCodeApi 暴露给 member 模块。
+
+## 9. 社交登录回调地址与配置完整性
+
+- **回调地址必须前后一致**：`getAuthorizeUrl` / `getAuthUser` 改为在构造 AuthRequest 时直接写入本次回调地址（不再事后改写 redirect_uri），网页授权换取令牌必须使用**与发起授权完全相同的回调地址**；小程序等直接用 code 的平台传 null，走配置中的回调地址。管理端登录/绑定传 null；member 模块经 `SocialUserApi.getSocialUserByCode`（新增 redirectUri 参数）与 `SocialUserBindReqDTO.redirectUri` 传真实回调地址。
+- **配置完整性判定**：按「yaml 全局 JustAuth 配置 + 启用的社交应用覆盖 clientId/secret/agentId」合并后校验（企业微信需 agentId、支付宝小程序需公钥）；配置不完整时抛 `1_002_018_000`「社交授权失败，原因是：社交平台未配置」。前端可用 `SocialClientApi.getAvailableSocialTypeList(userType)` 预判可用平台。
+- **新增平台**：`SocialTypeEnum.QQ(50)`（QQ 互联网站应用）、`SocialTypeEnum.WEIBO(60)`（微博网站应用）。
+- `SocialClientServiceImpl` 构造 AuthRequest 时改用复制的 JustAuthProperties，不再修改共享全局配置。
+
+## 10. 用户禁用/删除/导入的撤权升级（OAuth2 凭证级联作废）
+
+- 用户禁用（updateUserStatus）、删除（deleteUser/deleteUserList）、批量导入禁用（importUserList）不再只删访问令牌，而是调用 `OAuth2TokenService.removeAdminUserTokens` **一并作废 admin 端访问令牌、刷新令牌和 OAuth2 授权码**（分批 500、按主键删除；事务提交后才清 Redis 缓存，失败重试一次）。
+- 撤权事务使用 **READ_COMMITTED** 隔离级别：MySQL 默认 REPEATABLE_READ 会沿用首次查询快照，漏掉账号校验后、状态更新前提交的令牌（源码注释明确说明，勿随意改回）。
+- 撤权只在 `updateById` 实际生效（updated > 0）或 `deleteById` 实际删除时触发；批量删除按实际删除成功的编号撤权。
+- **外部集成影响**：依赖「禁用后旧刷新令牌仍可换新令牌」的集成会失效。
+- **存量库升级**：`system_mail_account` 必须补 `timeout` 列（`int NOT NULL DEFAULT 0`，SMTP 读取超时毫秒），否则邮箱账号增改查与邮件发送失败；`MailAccountSaveReqVO.timeout` 为必填（0~65535），旧前端需同步传值。

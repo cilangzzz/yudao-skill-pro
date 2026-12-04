@@ -45,6 +45,8 @@
 | /member/user/update-point | PUT | 更新会员用户积分 | member:user:update-point |
 | /member/user/get | GET | 获得会员用户 | member:user:query |
 | /member/user/page | GET | 获得会员用户分页 | member:user:query |
+| /member/user/select-page | GET | 获得可选择的会员分页（仅启用状态，供选择器使用） | member:user:query |
+| /member/user/select-list | GET | 根据编号获得已选会员（ids 上限 1000） | member:user:query |
 
 ### 用户收件地址 (AddressController)
 
@@ -155,7 +157,7 @@
 
 | Controller | 前缀 | 接口数 | 说明 |
 |-----------|------|-------|------|
-| AppAuthController | /member/auth | 10 | 密码/验证码/社交登录、登出、刷新令牌、微信 JSAPI 签名（全部 @PermitAll） |
+| AppAuthController | /member/auth | 11 | 手机验证码注册、密码/验证码/社交登录、登出、刷新令牌、微信 JSAPI 签名（全部 @PermitAll） |
 | AppMemberUserController | /member/user | 6 | 基本信息、修改资料/手机/密码、重置密码 |
 | AppAddressController | /member/address | 6 | 收件地址增删改查、默认地址、列表 |
 | AppSocialUserController | /member/social-user | 5 | 社交绑定/解绑/查询、小程序码、订阅模板 |
@@ -169,7 +171,7 @@
 
 | 表名 | 说明 | 继承基类 | 关键字段 |
 |-----|------|---------|---------|
-| member_user | 会员用户（mobile 唯一索引） | TenantBaseDO | mobile、password、status、point、tagIds（LongListTypeHandler 逗号分隔）、levelId、experience、groupId、areaId |
+| member_user | 会员用户（mobile 唯一索引） | TenantBaseDO | mobile、password、status、introduction（个人简介，≤500 字符）、point、tagIds（LongListTypeHandler 逗号分隔）、levelId、experience、groupId、areaId |
 | member_address | 用户收件地址 | BaseDO | userId、name、mobile、areaId、detailAddress、defaultStatus |
 | member_config | 会员配置 | BaseDO | pointTradeDeductEnable、pointTradeDeductUnitPrice、pointTradeDeductMaxPrice、pointTradeGivePoint |
 | member_group | 用户分组 | BaseDO | name、remark、status |

@@ -170,6 +170,8 @@ public class UnionPayClientConfig implements PayClientConfig {
 }
 ```
 
+> 注意：配置类实现 `PayClientConfig` 后，必须在 `PayClientConfig` 接口的 `@JsonSubTypes` 中注册（name 为完整类名，如 `cn.iocoder.yudao.module.pay.framework.pay.core.client.impl.union.UnionPayClientConfig`），并在 `PayChannelDO#parseClientConfigJson`（PayClientConfigTypeHandler）的 switch 中增加分支，否则渠道保存/读取时 config 无法反序列化（反序列化是白名单制，防止任意类加载）。
+
 #### 步骤 3：创建抽象客户端类（可选）
 
 文件：`AbstractUnionPayClient.java`。如果有多种支付方式（如扫码、APP），可以创建抽象类：
@@ -266,8 +268,8 @@ public PayClientFactoryImpl() {
 
 | 依赖 | 版本 | 用途 |
 |------|------|------|
-| alipay-sdk-java | 4.40.607.ALL | 支付宝支付 SDK（pay 模块 pom 显式声明，覆盖依赖管理中的 4.40.1044.ALL） |
-| weixin-java-pay | 4.8.6-20261010.094603 | 微信支付 SDK（WxJava，版本取自 `weixin-java.version`） |
+| alipay-sdk-java | 4.40.607.ALL | 支付宝支付 SDK（pay 模块 pom 显式声明，覆盖依赖管理中的 4.40.1067.ALL） |
+| weixin-java-pay | 4.8.6-20261108.214338 | 微信支付 SDK（WxJava，版本取自 `weixin-java.version`） |
 | hutool-all | 5.8.48 | Java 工具库（`hutool-5.version`） |
 | mybatis-plus | 3.x | ORM 框架（由 `yudao-spring-boot-starter-mybatis` 统一管理） |
 

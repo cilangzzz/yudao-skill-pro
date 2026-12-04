@@ -167,7 +167,7 @@ cn.iocoder.yudao.framework.mybatis.core.dataobject.BaseDO（抽象基类）
 
 **继承**: BaseDO
 **索引**: 主键 `id`；无二级索引
-**特性**: `@TenantIgnore` 全局表；每次上传记录一条；类型白名单含 `.bin` 二进制固件通道（type 落库为 application/octet-stream）；`FileController` 的 `/{configId}/get/**` 访问路径为 @PermitAll + @TenantIgnore（SecurityConfiguration 放行），upload/presigned-url/create 仅需登录；经 FileApi 供 system/ai/mp/oa/pms/fms 等模块消费。
+**特性**: `@TenantIgnore` 全局表；每次上传记录一条；类型白名单含 `.bin` 二进制固件通道（type 落库为 application/octet-stream）；`FileController` 的 `/{configId}/get/**` 访问路径为 @PermitAll + @TenantIgnore（SecurityConfiguration 放行），upload/presigned-url/create 仅需登录；经 FileApi 供 system/ai1/mp/oa/pms/fms/report 等模块消费。
 
 #### FileContentDO (infra_file_content)
 

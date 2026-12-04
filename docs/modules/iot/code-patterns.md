@@ -232,12 +232,20 @@ IoT 模块错误码使用 `1_050_XXX_XXX` 前缀（[yudao-module-iot-biz/.../Err
 | `1_050_003_100` | 拓扑管理参数无效 |
 | `1_050_003_201` | 产品不是网关子设备类型 |
 | `1_050_003_400` | 透传载荷不合法（Base64 非法、长度越界、Modbus PDU 不合法） |
-| `1_050_003_401` | 协议（HTTP / CoAP）不支持透传下发 |
+| `1_050_003_401` | 协议（HTTP / CoAP / OPC UA Client）不支持透传下发 |
 | `1_050_003_402` | 透传上报只能由网关创建 |
+| `1_050_003_410` | 属性设置参数需要是非空的属性 Map（属性标识符 → 属性值） |
+| `1_050_003_411` | 属性不存在或不可写（物模型读写类型需要为读写） |
 | `1_050_004_000` | 产品分类不存在 |
 | `1_050_005_000` | 设备分组不存在 |
 | `1_050_006_000` | 设备 Modbus 连接配置不存在 |
 | `1_050_007_002` | 位索引仅支持功能码 03/04、数据类型 BOOLEAN、寄存器数量为 1 的点位 |
+| `1_050_015_100` | OPC UA 设备只支持属性设置下发，不支持服务调用、透传、配置推送、OTA 等下行消息 |
+| `1_050_015_101` | 属性没有启用且可写的 OPC UA 点位 |
+| `1_050_016_000` | 设备 OPC UA 点位配置不存在 |
+| `1_050_016_005` | 物模型属性为只读，点位不能设为可写 |
+| `1_050_017_000` | OPC UA Server 配置不存在 |
+| `1_050_018_000` | OPC UA Server 节点不存在 |
 | `1_050_007_100` | 设备影子未启用 |
 | `1_050_007_101` | 设备影子版本冲突 |
 | `1_050_007_102` | 设备影子属性数超过限制 |
@@ -252,7 +260,7 @@ IoT 模块错误码使用 `1_050_XXX_XXX` 前缀（[yudao-module-iot-biz/.../Err
 | `1_050_013_000` | IoT 告警配置不存在 |
 | `1_050_014_000` | IoT 告警记录不存在 |
 
-网关侧错误码位于 `1_051_XXX_XXX` 段（`yudao-module-iot-gateway/.../enums/ErrorCodeConstants.java`），其中 `1_051_003_XXX` 为设备透传与数据解析脚本：`000` 透传方法只能由网关 raw 入口使用、`100` 脚本执行失败、`101` 脚本超时、`102` 脚本繁忙或已熔断、`103` 脚本输出不合法、`105` 当前连接不支持透传下发、`106` 设备不在线或写入失败、`110`~`115` Modbus 超时/异常/PDU 不合法/队列已满/响应不合法/连接断开。
+网关侧错误码位于 `1_051_XXX_XXX` 段（`yudao-module-iot-gateway/.../enums/ErrorCodeConstants.java`），主要分段：`1_051_003_XXX` 为下行写设备（`000` 透传方法只能由网关 raw 入口使用、`100`~`103` 脚本执行失败/超时/繁忙/输出不合法、`105`/`106` 透传与设备写入、`110`~`116` Modbus 超时/异常/PDU 不合法/队列已满/响应不合法/连接断开/寄存器位写入不支持、`200`~`207` 属性设置逐项失败原因）、`1_051_004_XXX` 为离线暂存（`000` 消息总线不可用且暂存失败、`001` 消息被总线永久拒绝）、`1_051_005_XXX` 为 OPC UA Client（`000`~`003` 下行不支持/配置与端点不可用/证书初始化、`100`~`110` 会话未激活/过期/写队列满/超时/NodeId 无法解析/节点不可写/数据类型不支持等）、`1_051_006_000` 为 OPC UA Server 证书初始化失败。
 
 > 设备影子协议（`thing.shadow.update`）回复中使用的业务 code 另见 core 的 `IotDeviceShadowErrorCodeEnum`（400/401/402/404/405/406/408/409/500），与管理后台接口的系统错误码不是同一套。
 
@@ -301,12 +309,13 @@ IoT 模块错误码使用 `1_050_XXX_XXX` 前缀（[yudao-module-iot-biz/.../Err
 
 ### 扩展时序存储后端
 
-设备消息与设备属性历史统一通过 `dal/storage` 下的 DAO 接口访问，TDengine 与 IoTDB 是同一接口的两套实现：
+设备消息与设备属性历史统一通过 `dal/storage` 下的 DAO 接口访问，TDengine、IoTDB 与 QuestDB 是同一接口的三套实现：
 
 1. **实现 DAO 接口** — 文件：`yudao-module-iot-biz/src/main/java/cn/iocoder/yudao/module/iot/dal/storage/IotDeviceMessageDAO.java`、`IotDevicePropertyDAO.java`
-2. **编写后端实现** — 目录：`dal/tdengine`（`IotDeviceMessageTDengineDAO`、`IotDevicePropertyTDengineDAO`）或 `dal/iotdb`（`IotDeviceMessageIoTDBDAO`、`IotDevicePropertyIoTDBDAO`），并用 `@ConditionalOnProperty(prefix = "yudao.iot.storage", name = "type", havingValue = "tdengine" | "iotdb")` 装配
+2. **编写后端实现** — 目录：`dal/tdengine`（`IotDeviceMessageTDengineDAO`、`IotDevicePropertyTDengineDAO`）、`dal/iotdb`（`IotDeviceMessageIoTDBDAO`、`IotDevicePropertyIoTDBDAO`）或 `dal/questdb`（`IotDeviceMessageQuestDBDAO`、`IotDevicePropertyQuestDBDAO`），并用 `@ConditionalOnProperty(prefix = "yudao.iot.storage", name = "type", havingValue = "tdengine" | "iotdb" | "questdb")` 装配
 3. **实现初始化** — `initialize()` 由 `framework/storage/config/IotStorageInitRunner` 在启动时调用；初始化失败直接终止进程，避免带着半成品表结构运行
-4. **复用字段校验** — `framework/storage/core/util/IotStorageFieldUtils`（属性标识符归一化、保留字段冲突与重复校验），保证两种后端的列名语义一致
+4. **复用字段校验** — `framework/storage/core/util/IotStorageFieldUtils`（属性标识符归一化、保留字段冲突与重复校验），保证各后端的列名语义一致
+5. **注意消息身份语义** — `IotDeviceMessageDAO` 接口注释明确三种实现的消息身份：TDengine 与 QuestDB 为 `(deviceId, ts, id)`（DEDUP UPSERT），IoTDB 为 `(deviceId, ts)` 整行替换；新后端必须按此语义对齐分页与去重行为
 
 ### 扩展设备影子
 
@@ -325,11 +334,19 @@ IoT 模块错误码使用 `1_050_XXX_XXX` 前缀（[yudao-module-iot-biz/.../Err
 4. **管理后台接口** — `/iot/product/update-script`（只编译校验，不执行用户代码）、`/iot/product/debug-script`（`debug-device` 假设备上下文，同步等待，截止 2000ms）
 5. **网关运行时开关** — `yudao.iot.gateway.script.*`：`enabled`（默认关闭）、`deadline`（2000ms）、`execBudget`（500ms）、`maxInstructions`（1,000,000）、`maxPendingCommandsPerDevice`（256）
 
+### OPC UA 接入（Client 采集 / 北向 Server）
+
+1. **协议实现** — 网关 `protocol/opcua/client`（会话管理、轮询调度、订阅管理、上下行处理器、PKI 安全工厂、NodeId 解析与值转换）与 `protocol/opcua/server`（地址空间命名空间、证书管理、身份校验），基于 Eclipse Milo JDK8 移植版 `yudao-milo-jdk8-sdk-client/server`
+2. **biz 配置** — `service/device/IotDeviceOpcUaConfigService(Impl)`、`IotDeviceOpcUaPointService(Impl)`、`service/opcuaserver/IotOpcUaServerConfigService(Impl)`、`IotOpcUaServerNodeService(Impl)`；Controller 位于 `controller/admin/device/vo/opcua` 与 `controller/admin/opcuaserver`
+3. **网关配置拉取** — `IotDeviceCommonApi#getOpcUaDeviceConfigList` / `getOpcUaServerConfigList`（实现 `api/device/IoTDeviceApiImpl`，@PermitAll + @TenantIgnore）：口令不入库只回凭据别名，网关按别名匹配本地 credentials；下发时做去重与失效过滤（同设备/同物模型/同凭据别名多条只留编号最小一条，物模型失效或改只读时点位可写标记自动关闭）
+4. **凭据安全约定** — DB 只存 `credentialAlias`，账号口令与 keystore 口令全部写在网关 `application.yaml` / 环境变量（`IOT_OPC_UA_KEYSTORE_PASSWORD` / `IOT_OPC_UA_SERVER_KEYSTORE_PASSWORD`）；新接口不得把口令写入 DB 或回显
+5. **协议限制** — `IotProtocolTypeEnum.OPC_UA_CLIENT` 为设备接入协议，`OPC_UA_SERVER` 仅为北向数据服务（产品保存时拒绝选择）；OPC UA 设备下行只支持 `thing.property.set`（biz `validateDownstreamMessage` 与网关各校验一层）
+
 ### 最佳实践
 
 - 设备密钥安全性：设备密钥应使用强随机数生成，避免硬编码或简单规则
 - 协议扩展：新协议应继承 `AbstractIotProtocolDownstreamSubscriber`，复用下行消息处理逻辑
-- 消息存储：设备消息与属性历史使用时序库（`yudao.iot.storage.type` 选择 TDengine 或 IoTDB），支持高效查询和聚合
+- 消息存储：设备消息与属性历史使用时序库（`yudao.iot.storage.type` 选择 TDengine、IoTDB 或 QuestDB），支持高效查询和聚合
 - 设备缓存：频繁访问的设备信息使用 Redis 缓存，减少数据库压力；设备影子的 Redis 只作读缓存，写操作以 DB 为准
 - 设备影子：影子状态变更走乐观锁并保留版本号，重置只清空状态不删除记录，便于设备重新同步
 - 数据解析脚本：脚本视为不可信代码，仅在受控线程池中执行，配合指令预算、超时与熔断；不要把脚本当成安全沙箱
@@ -353,9 +370,11 @@ IoT 模块错误码使用 `1_050_XXX_XXX` 前缀（[yudao-module-iot-biz/.../Err
 
 | 依赖 | 版本 | 用途 |
 |-----|------|------|
-| vertx-web / vertx-mqtt | 4.5.26 | Vert.x 网络框架（网关 TCP/UDP/WebSocket/HTTP 服务端）与 MQTT 服务器实现（底层基于 Netty） |
+| vertx-web / vertx-mqtt | 4.5.36 | Vert.x 网络框架（网关 TCP/UDP/WebSocket/HTTP 服务端）与 MQTT 服务器实现（底层基于 Netty） |
 | californium-core | 3.14.0 | Eclipse Californium，CoAP 服务器实现 |
 | j2mod | 3.4.0 | Modbus 协议实现（`com.ghgande:j2mod`） |
+| yudao-milo-jdk8-sdk-client / server | 1.2.0-RC3-preview-20261123-jdk8 | Eclipse Milo JDK8 移植版，OPC UA Client 采集与北向 Server 数据服务（gateway 引入，BOM 为 yudao-milo-jdk8-bom） |
+| org.postgresql:postgresql | - | QuestDB 时序数据库驱动（经 PGWire 访问，`yudao.iot.storage.type=questdb`） |
 | taos-jdbcdriver | 3.10.0 | TDengine 时序数据库驱动 |
 | iotdb-jdbc | 2.0.8 | Apache IoTDB 时序数据库驱动（`yudao.iot.storage.type=iotdb`） |
 | org.mozilla:rhino | 1.7.15.1 | Mozilla Rhino，产品数据解析脚本 JS 引擎 |
@@ -380,10 +399,13 @@ IoT 模块错误码使用 `1_050_XXX_XXX` 前缀（[yudao-module-iot-biz/.../Err
 | yudao-module-iot/yudao-module-iot-biz/src/main/java/cn/iocoder/yudao/module/iot/dal/dataobject/thingmodel/IotThingModelDO.java | 物模型实体类定义 |
 | yudao-module-iot/yudao-module-iot-core/src/main/java/cn/iocoder/yudao/module/iot/core/script/IotScriptUtils.java | 数据解析脚本的上下文构建与输出校验 |
 | yudao-module-iot/yudao-module-iot-core/src/main/java/cn/iocoder/yudao/module/iot/core/script/rhino/IotRhinoScriptExecutor.java | 基于 Rhino 的脚本执行器 |
-| yudao-module-iot/yudao-module-iot-biz/src/main/java/cn/iocoder/yudao/module/iot/dal/storage/IotDeviceMessageDAO.java | 设备消息存储 DAO 接口（TDengine / IoTDB 双实现） |
+| yudao-module-iot/yudao-module-iot-biz/src/main/java/cn/iocoder/yudao/module/iot/dal/storage/IotDeviceMessageDAO.java | 设备消息存储 DAO 接口（TDengine / IoTDB / QuestDB 三实现） |
 | yudao-module-iot/yudao-module-iot-biz/src/main/java/cn/iocoder/yudao/module/iot/framework/storage/config/IotStorageConfiguration.java | 时序存储后端配置（`yudao.iot.storage.type`） |
 | yudao-module-iot/yudao-module-iot-biz/src/main/java/cn/iocoder/yudao/module/iot/controller/admin/device/IotDeviceController.java | 设备管理 Controller |
-| yudao-module-iot/yudao-module-iot-core/src/main/java/cn/iocoder/yudao/module/iot/core/biz/IotDeviceCommonApi.java | 设备通用 API 接口（含 keepAliveGatewayServers） |
+| yudao-module-iot/yudao-module-iot-core/src/main/java/cn/iocoder/yudao/module/iot/core/biz/IotDeviceCommonApi.java | 设备通用 API 接口（含 keepAliveGatewayServers、OPC UA 配置拉取） |
+| yudao-module-iot/yudao-module-iot-gateway/src/main/java/cn/iocoder/yudao/module/iot/gateway/protocol/opcua/client/IotOpcUaClientProtocol.java | OPC UA Client 协议实现（只读采集，Milo） |
+| yudao-module-iot/yudao-module-iot-gateway/src/main/java/cn/iocoder/yudao/module/iot/gateway/protocol/opcua/server/IotOpcUaServerProtocol.java | OPC UA Server 协议实现（北向只读数据服务，Milo） |
+| yudao-module-iot/yudao-module-iot-biz/src/main/java/cn/iocoder/yudao/module/iot/dal/questdb/IotDeviceMessageQuestDBDAO.java | QuestDB 消息存储 DAO（`yudao.iot.storage.type=questdb`） |
 
 ## 领域模型
 
@@ -391,7 +413,7 @@ IoT 模块错误码使用 `1_050_XXX_XXX` 前缀（[yudao-module-iot-biz/.../Err
 
 | 聚合根 | 包含实体 | 说明 |
 |-------|---------|------|
-| 设备聚合 | IotDeviceDO、IotDeviceGroupDO、IotDeviceShadowDO、IotDevicePropertyDO、IotDeviceMessageDO | 设备是 IoT 平台的核心实体，包含设备基本信息、状态、影子、属性、消息等 |
+| 设备聚合 | IotDeviceDO、IotDeviceGroupDO、IotDeviceShadowDO、IotDevicePropertyDO、IotDeviceMessageDO、IotDeviceModbusConfigDO、IotDeviceModbusPointDO、IotDeviceOpcUaConfigDO、IotDeviceOpcUaPointDO | 设备是 IoT 平台的核心实体，包含设备基本信息、状态、影子、属性、消息、Modbus/OPC UA 采集配置等 |
 | 产品聚合 | IotProductDO、IotProductCategoryDO、IotThingModelDO | 产品是设备的模板，定义物模型（属性、事件、服务）和协议配置 |
 | 规则引擎聚合 | IotSceneRuleDO、IotDataRuleDO、IotDataSinkDO、IotAlertConfigDO、IotAlertRecordDO | 规则引擎处理设备数据流转、场景联动、告警触发 |
 | OTA 升级聚合 | IotOtaFirmwareDO、IotOtaTaskDO、IotOtaTaskRecordDO | OTA 升级管理固件版本、升级任务和升级记录 |
@@ -437,15 +459,15 @@ README「设计模式」一节已覆盖策略、模板方法、观察者/发布�
 
 三子模块（biz/core/gateway）的职责划分见 README「模块概述」，各层内部组件补充如下：
 
-- **gateway 网关层**：协议实现按 `protocol/{协议}` 包组织（MQTT/CoAP/HTTP/TCP/UDP/WebSocket/Modbus TCP 客户端与服务端/EMQX 桥接）；上行消息处理器统一放在 `handler/upstream`，下行消息处理器统一放在 `handler/downstream`。
-- **core 核心层**：`enums`（协议类型、设备状态、消息方法、设备影子错误码等枚举）、`mq/message`（设备消息模型，含 raw 原始字节）、`biz/dto`（业务 DTO）、`topic`（Topic 定义和工具，含 `topic/shadow` 影子协议）、`script`（JS 数据解析脚本引擎：接口、Rhino 实现、预算与熔断）、`util`（`IotDeviceMessageUtils` 透传校验等）。
+- **gateway 网关层**：协议实现按 `protocol/{协议}` 包组织（MQTT/CoAP/HTTP/TCP/UDP/WebSocket/Modbus TCP 客户端与服务端/EMQX 桥接/OPC UA client 与 server）；上行消息处理器统一放在 `handler/upstream`，下行消息处理器统一放在 `handler/downstream`。
+- **core 核心层**：`enums`（协议类型、设备状态、消息方法、设备影子错误码等枚举，含 `enums/opcua` 认证/采集方式/安全策略/安全模式枚举）、`mq/message`（设备消息模型，含 raw 原始字节与补传 spoolTime）、`biz/dto`（业务 DTO）、`topic`（Topic 定义和工具，含 `topic/shadow` 影子协议与 `topic/property/IotDevicePropertySetResultDTO` 逐属性设置结果）、`script`（JS 数据解析脚本引擎：接口、Rhino 实现、预算与熔断）、`util`（`IotDeviceMessageUtils` 透传校验等）。
 
 ### 内部消息总线
 
 gateway 与 biz 之间通过内部消息总线 IotMessageBus 传递设备消息，使用两类主题：
 
-- `device:message:upstream` — 设备上行消息
-- `device:message:downstream` — 设备下行消息
+- `iot_device_message` — 设备上行消息（core 的 `IotDeviceMessageProducer` 发布，biz 的三个订阅者消费）
+- `iot_device_message_{serverId}` — 设备下行消息（biz 发布，按网关节点 serverId 路由到对应网关的下行订阅者）
 
 ### 表关系（ER 关系）
 

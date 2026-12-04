@@ -200,6 +200,52 @@
 
 **业务逻辑**: 1. 将 pageSize 置为 PAGE_SIZE_NONE 查询全部符合条件的仓库；2. 通过 ExcelUtils 写出 Excel 文件流；3. 记录 EXPORT 操作日志。
 
+### 1.9 获得仓库导入模板
+
+- **路径**: GET /erp/warehouse/get-import-template
+- **权限**: 已认证（无 @PreAuthorize）
+- **说明**: 下载仓库导入 Excel 模板（仓库导入模板.xls），模板内置两条示例数据。
+
+**请求参数**: 无
+
+**响应**: Excel 文件流（ErpWarehouseImportExcelVO 为模板行结构）
+
+**模板列**: 仓库名称、仓库地址、负责人、排序、仓储费、搬运费、是否默认、状态（字典转换）、备注
+
+**业务逻辑**: 1. 手工构造两条示例数据（是否默认同一时间只允许一个仓库为 true）；2. ExcelUtils.write 输出模板文件。
+
+### 1.10 导入仓库
+
+- **路径**: POST /erp/warehouse/import
+- **权限**: erp:warehouse:create
+- **说明**: 按 Excel 批量导入仓库，按名称判重；「是否默认」在创建/更新成功后单独处理互斥。
+
+**请求参数**: multipart/form-data
+
+| 参数 | 类型 | 必填 | 说明 |
+|-----|------|-----|------|
+| file | MultipartFile | 是 | Excel 文件（列结构同 1.9 模板） |
+| updateSupport | Boolean | 否 | 是否支持更新已存在名称的仓库，默认 false |
+
+**响应**: CommonResult&lt;ErpImportRespVO&gt;
+
+| 字段 | 类型 | 说明 |
+|-----|------|------|
+| createNames | List&lt;String&gt; | 创建成功的仓库名称数组 |
+| updateNames | List&lt;String&gt; | 更新成功的仓库名称数组 |
+| failureNames | Map&lt;String, String&gt; | 导入失败集合，key 为仓库名称（或行号），value 为失败原因 |
+
+**业务逻辑**:
+1. ExcelUtils.read 解析为 ErpWarehouseImportExcelVO 列表。
+2. 调用 importWarehouseList(list, updateSupport)：整方法 @Transactional，空列表抛 1_030_700_000（导入列表不能为空）；逐行校验名称必填、状态为空默认启用；按名称判重（selectByName），已存在且 updateSupport=false 记入 failureNames「仓库已存在」，已存在且 updateSupport=true 走更新；单行失败 catch ServiceException 记入 failureNames 后继续处理（逐行等值查询，避免 IN 超 1000）。
+3. defaultStatus 不在 ErpWarehouseSaveReqVO 中：创建/更新成功后若 Excel 填了「是否默认」，单独调用 updateWarehouseDefaultStatus 处理互斥（设为默认会重置其它仓库的默认标记）。
+
+**错误码**:
+
+| 错误码 | 说明 |
+|-------|------|
+| 1_030_700_000 | 导入列表不能为空 |
+
 ---
 
 ## 2. 产品库存（ErpStockController）
@@ -580,6 +626,45 @@
 
 **业务逻辑**: 1. 将 pageSize 置为 PAGE_SIZE_NONE 查询全部入库单；2. 组装明细/产品/供应商/创建人信息；3. 写出 Excel 文件流并记录 EXPORT 操作日志。
 
+### 4.8 获得其它入库单明细导入模板
+
+- **路径**: GET /erp/stock-in/get-import-template
+- **权限**: 已认证（无 @PreAuthorize）
+- **说明**: 下载其它入库单明细导入 Excel 模板（其它入库单明细导入模板.xls），模板内置一条示例。
+
+**请求参数**: 无
+
+**响应**: Excel 文件流（ErpStockInItemImportExcelVO 为模板行结构）
+
+**模板列**: 仓库名称、产品条码、产品名称、规格、单位、产品单价、数量、备注（无税率列）
+
+**业务逻辑**: 1. 手工构造一条示例数据；2. ExcelUtils.write 输出模板文件。
+
+### 4.9 导入其它入库单明细
+
+- **路径**: POST /erp/stock-in/import
+- **权限**: erp:stock-in:create
+- **说明**: 解析其它入库单明细 Excel 并返回解析结果行，**不写库**，由前端将返回 rows 回填到入库单明细表单后再走创建/更新接口保存。
+
+**请求参数**: multipart/form-data
+
+| 参数 | 类型 | 必填 | 说明 |
+|-----|------|-----|------|
+| file | MultipartFile | 是 | Excel 文件（列结构同 4.8 模板） |
+| updateSupport | Boolean | 否 | 接口签名保留参数（默认 false），明细导入实际未使用 |
+
+**响应**: CommonResult&lt;ErpImportRespVO&gt; — 明细导入语义：返回 rows（ErpProductItemImportRespVO 列表，含 productId/productUnitId/productUnitName/productBarCode/productPrice/stockCount/count/warehouseId/warehouseName/remark）+ failureNames
+
+**业务逻辑**:
+1. ExcelUtils.read 解析为 ErpStockInItemImportExcelVO 列表。
+2. 调用通用明细解析服务 ErpProductItemImportService.importItems(list)（详见 [code-patterns.md](code-patterns.md)「Excel 导入」一节）：出入库类按「仓库名称」单仓库解析，仓库不存在记入 failureNames；账面库存按「产品 + 仓库」查询填充 stockCount；产品单价为空时取产品采购价。
+
+**错误码**:
+
+| 错误码 | 说明 |
+|-------|------|
+| 1_030_700_000 | 导入列表不能为空 |
+
 ---
 
 ## 5. 其它出库单（ErpStockOutController）
@@ -786,6 +871,45 @@
 **响应**: Excel 文件流（导出列：出库编号、出库单号、客户名称、出库时间、合计数量、合计金额、状态、备注、产品信息、创建时间）
 
 **业务逻辑**: 1. 将 pageSize 置为 PAGE_SIZE_NONE 查询全部出库单；2. 组装关联信息；3. 写出 Excel 文件流并记录 EXPORT 操作日志。
+
+### 5.8 获得其它出库单明细导入模板
+
+- **路径**: GET /erp/stock-out/get-import-template
+- **权限**: 已认证（无 @PreAuthorize）
+- **说明**: 下载其它出库单明细导入 Excel 模板（其它出库单明细导入模板.xls），模板内置一条示例。
+
+**请求参数**: 无
+
+**响应**: Excel 文件流（ErpStockOutItemImportExcelVO 为模板行结构）
+
+**模板列**: 仓库名称、产品条码、产品名称、规格、单位、产品单价、数量、备注（无税率列）
+
+**业务逻辑**: 1. 手工构造一条示例数据；2. ExcelUtils.write 输出模板文件。
+
+### 5.9 导入其它出库单明细
+
+- **路径**: POST /erp/stock-out/import
+- **权限**: erp:stock-out:create
+- **说明**: 解析其它出库单明细 Excel 并返回解析结果行，**不写库**，由前端将返回 rows 回填到出库单明细表单后再走创建/更新接口保存。
+
+**请求参数**: multipart/form-data
+
+| 参数 | 类型 | 必填 | 说明 |
+|-----|------|-----|------|
+| file | MultipartFile | 是 | Excel 文件（列结构同 5.8 模板） |
+| updateSupport | Boolean | 否 | 接口签名保留参数（默认 false），明细导入实际未使用 |
+
+**响应**: CommonResult&lt;ErpImportRespVO&gt; — 明细导入语义：返回 rows（ErpProductItemImportRespVO 列表，含 productId/productUnitId/productUnitName/productBarCode/productPrice/stockCount/count/warehouseId/warehouseName/remark）+ failureNames
+
+**业务逻辑**:
+1. ExcelUtils.read 解析为 ErpStockOutItemImportExcelVO 列表。
+2. 调用通用明细解析服务 ErpProductItemImportService.importItems(list)：出入库类按「仓库名称」单仓库解析，仓库不存在记入 failureNames；账面库存按「产品 + 仓库」查询填充 stockCount；产品单价为空时取产品采购价。
+
+**错误码**:
+
+| 错误码 | 说明 |
+|-------|------|
+| 1_030_700_000 | 导入列表不能为空 |
 
 ---
 
@@ -995,11 +1119,48 @@
 
 **业务逻辑**: 1. 将 pageSize 置为 PAGE_SIZE_NONE 查询全部调拨单；2. 组装关联信息；3. 写出 Excel 文件流并记录 EXPORT 操作日志。
 
+### 6.8 获得库存调拨单明细导入模板
+
+- **路径**: GET /erp/stock-move/get-import-template
+- **权限**: 已认证（无 @PreAuthorize）
+- **说明**: 下载库存调拨单明细导入 Excel 模板（库存调拨单明细导入模板.xls），模板内置一条示例。
+
+**请求参数**: 无
+
+**响应**: Excel 文件流（ErpStockMoveItemImportExcelVO 为模板行结构）
+
+**模板列**: 调出仓库、调入仓库、产品条码、产品名称、规格、单位、产品单价、数量、备注
+
+**业务逻辑**: 1. 手工构造一条示例数据；2. ExcelUtils.write 输出模板文件。
+
+### 6.9 导入库存调拨单明细
+
+- **路径**: POST /erp/stock-move/import
+- **权限**: erp:stock-move:create
+- **说明**: 解析库存调拨单明细 Excel 并返回解析结果行，**不写库**，由前端将返回 rows 回填到调拨单明细表单后再走创建/更新接口保存。
+
+**请求参数**: multipart/form-data
+
+| 参数 | 类型 | 必填 | 说明 |
+|-----|------|-----|------|
+| file | MultipartFile | 是 | Excel 文件（列结构同 6.8 模板） |
+| updateSupport | Boolean | 否 | 接口签名保留参数（默认 false），明细导入实际未使用 |
+
+**响应**: CommonResult&lt;ErpImportRespVO&gt; — 明细导入语义：返回 rows（ErpProductItemImportRespVO 列表，含 fromWarehouseId/fromWarehouseName/toWarehouseId/toWarehouseName/productId/productBarCode/productPrice/stockCount/count/remark）+ failureNames
+
+**业务逻辑**:
+1. ExcelUtils.read 解析为 ErpStockMoveItemImportExcelVO 列表。
+2. 调用通用明细解析服务 ErpProductItemImportService.importItems(list)：调拨类按「调出仓库 + 调入仓库」两列解析，任一仓库不存在记入 failureNames；账面库存按「产品 + 调出仓库」查询填充 stockCount；产品单价为空时取产品采购价。
+
+**错误码**:
+
+| 错误码 | 说明 |
+|-------|------|
+| 1_030_700_000 | 导入列表不能为空 |
+
 ---
 
 ## 7. 库存盘点单（ErpStockCheckController）
-
-> 注：该控制器的 @Tag/@Operation 源码注解沿用了“库存调拨单”文案（源码复制遗留），实际权限前缀、VO、单号前缀（QCPD）均为库存盘点。
 
 ### 7.1 创建库存盘点单
 
@@ -1193,10 +1354,49 @@
 
 - **路径**: GET /erp/stock-check/export-excel
 - **权限**: erp:stock-check:export
-- **说明**: 按分页条件查询全量盘点单并导出 Excel（源码导出文件名为：库存调拨单.xls）。
+- **说明**: 按分页条件查询全量盘点单并导出 Excel（源码导出文件名为：库存盘点单.xls）。
 
 **请求参数 (ErpStockCheckPageReqVO)**: 同 7.6（pageSize 强制设为 PAGE_SIZE_NONE）。
 
 **响应**: Excel 文件流（导出列：盘点编号、盘点单号、盘点时间、合计数量、合计金额、状态、备注、产品信息、创建时间）
 
 **业务逻辑**: 1. 将 pageSize 置为 PAGE_SIZE_NONE 查询全部盘点单；2. 组装关联信息；3. 写出 Excel 文件流并记录 EXPORT 操作日志。
+
+### 7.8 获得库存盘点单明细导入模板
+
+- **路径**: GET /erp/stock-check/get-import-template
+- **权限**: 已认证（无 @PreAuthorize）
+- **说明**: 下载库存盘点单明细导入 Excel 模板（库存盘点单明细导入模板.xls），模板内置一条示例。
+
+**请求参数**: 无
+
+**响应**: Excel 文件流（ErpStockCheckItemImportExcelVO 为模板行结构）
+
+**模板列**: 仓库名称、产品条码、产品名称、规格、单位、产品单价、实际库存、备注（无数量列）
+
+**业务逻辑**: 1. 手工构造一条示例数据；2. ExcelUtils.write 输出模板文件。
+
+### 7.9 导入库存盘点单明细
+
+- **路径**: POST /erp/stock-check/import
+- **权限**: erp:stock-check:create
+- **说明**: 解析库存盘点单明细 Excel 并返回解析结果行，**不写库**，由前端将返回 rows 回填到盘点单明细表单后再走创建/更新接口保存。
+
+**请求参数**: multipart/form-data
+
+| 参数 | 类型 | 必填 | 说明 |
+|-----|------|-----|------|
+| file | MultipartFile | 是 | Excel 文件（列结构同 7.8 模板） |
+| updateSupport | Boolean | 否 | 接口签名保留参数（默认 false），明细导入实际未使用 |
+
+**响应**: CommonResult&lt;ErpImportRespVO&gt; — 明细导入语义：返回 rows（ErpProductItemImportRespVO 列表，含 warehouseId/warehouseName/productId/productBarCode/productPrice/actualCount/count（= 实际库存 − 账面库存的盈亏）/remark）+ failureNames
+
+**业务逻辑**:
+1. ExcelUtils.read 解析为 ErpStockCheckItemImportExcelVO 列表。
+2. 调用通用明细解析服务 ErpProductItemImportService.importItems(list)（详见 [code-patterns.md](code-patterns.md)「Excel 导入」一节）：盘点类按「仓库名称」单仓库解析；账面库存按「产品 + 仓库」后端实时查询；「实际库存」必填（为空记入 failureNames），数量 count 由后端按「实际库存 − 账面库存」计算盈亏，Excel 中不填数量。
+
+**错误码**:
+
+| 错误码 | 说明 |
+|-------|------|
+| 1_030_700_000 | 导入列表不能为空 |

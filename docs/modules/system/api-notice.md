@@ -1,6 +1,6 @@
 # 通知公告接口 (NoticeController)
 
-> 管理后台的通知公告（系统公告）维护，支持公告的创建、修改、删除、批量删除、分页查询、详情查询，以及通过 WebSocket 在线推送公告。
+> 管理后台的通知公告（系统公告）维护，支持公告的创建、修改、删除、批量删除、分页查询、详情查询，以及通过 WebSocket / SSE 在线推送公告。
 
 ## 接口路径前缀
 
@@ -134,17 +134,18 @@
 
 - **路径**: POST /system/notice/push
 - **权限**: system:notice:update
-- **说明**: 将指定公告推送给当前 WebSocket 在线的管理端用户（不保证离线用户收到）。
+- **说明**: 将指定公告推送给当前在线的管理端用户（不保证离线用户收到），支持 WebSocket 与 SSE 两种推送方式。
 
 **请求参数**: Query 参数
 
 | 字段 | 类型 | 必填 | 校验规则 | 说明 |
 |-----|------|------|---------|------|
 | id | Long | 是 | | 公告编号 |
+| transport | String | 否 | | 推送方式，可选 WEBSOCKET、SSE；为空时使用 WEBSOCKET（兼容旧版本） |
 
 **响应**: `CommonResult<Boolean>` — 是否成功（true）
 
-**业务逻辑**: 1. 按编号查询公告，查询不到则通过 Assert 抛出「公告不能为空」异常。2. 通过 WebSocketSenderApi 以消息类型 `notice-push` 推送公告内容给在线的 ADMIN 类型用户。
+**业务逻辑**: 1. 按编号查询公告，查询不到则通过 Assert 抛出「公告不能为空」异常。2. transport 为 SSE 时通过 SseSenderApi（infra 模块）、为 WEBSOCKET 时通过 WebSocketSenderApi 以消息类型 `notice-push` 推送公告内容给在线的 ADMIN 类型用户。3. 其他取值抛出 400 BAD_REQUEST「推送方式必须是 WEBSOCKET 或 SSE」。
 
 **错误码**:
 

@@ -31,7 +31,7 @@
 | task.name | String | 任务名称，例如“经理审批” |
 | task.taskDefinitionKey | String | 任务定义的标识，例如 Activity_one |
 | processInstanceId | String | 流程实例编号 |
-| type | String | 评论类型，对应 BpmCommentTypeEnum（0 评论 / 1 审批通过 / 2 不通过 / 3 已取消 / 4 退回 / 5 委派发起 / 6 委派完成 / 7 转派 / 8 加签 / 9 减签） |
+| type | String | 评论类型，对应 BpmCommentTypeEnum（0 评论 / 1 审批通过 / 2 不通过 / 3 已取消 / 4 退回 / 5 委派发起 / 6 委派完成 / 7 转派 / 8 加签 / 9 减签 / 10 重新提交） |
 | message | String | 评论内容（取 Flowable Comment 的 fullMessage） |
 | createTime | LocalDateTime | 创建时间（由 Flowable Comment 的 time 转换） |
 | user | UserSimpleBaseVO | 评论人精简信息 |

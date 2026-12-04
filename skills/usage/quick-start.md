@@ -59,7 +59,7 @@ Skill 文档是从 ruoyi-vue-pro 项目代码中提取的结构化知识库，�
 | 客户/线索/合同 | yudao-module-crm | crm |
 | 采购/销售/库存 | yudao-module-erp | erp |
 | 工作流/审批 | yudao-module-bpm | bpm |
-| AI/大模型 | yudao-module-ai | ai |
+| AI Agent/大模型 | yudao-module-ai1-springai | ai1 |
 | 物联网设备 | yudao-module-iot | iot |
 | 微信公众号 | yudao-module-mp | mp |
 | 报表 | yudao-module-report | report |
@@ -260,7 +260,7 @@ Skill 文档是从 ruoyi-vue-pro 项目代码中提取的结构化知识库，�
 | **crm** | docs/modules/crm/code-patterns.md | 线索、客户、商机、合同、回款 | CrmCustomerDO, CrmContractDO |
 | **erp** | docs/modules/erp/code-patterns.md | 采购、销售、库存、财务 | ErpPurchaseDO, ErpSaleDO |
 | **bpm** | docs/modules/bpm/code-patterns.md | 流程定义、流程实例、任务 | BpmProcessDefinitionDO |
-| **ai** | docs/modules/ai/code-patterns.md | AI 模型、对话、绘图 | AiChatMessageDO, AiImageDO |
+| **ai1** | docs/modules/ai1/code-patterns.md | Agent、会话、知识库、多模态创作 | AiAgentDO, AiSessionDO, AiImageDO |
 | **iot** | docs/modules/iot/code-patterns.md | 设备、产品、物模型 | IotDeviceDO, IotProductDO |
 | **mp** | docs/modules/mp/code-patterns.md | 公众号、菜单、消息 | MpAccountDO, MpMessageDO |
 | **report** | docs/modules/report/code-patterns.md | 报表、数据源、图表 | ReportDataSourceDO |

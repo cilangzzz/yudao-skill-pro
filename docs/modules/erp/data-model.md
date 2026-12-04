@@ -557,7 +557,7 @@ cn.iocoder.yudao.framework.tenant.core.db.TenantBaseDO           （抽象基类
 | fileUrl | String | file_url | 附件 URL |
 
 **继承**: BaseDO
-**索引**: 无其他代码声明。库存调拨单（接口路径 `/erp/stock-move`；注意 ErpStockCheckController 的 Swagger @Tag 误写为"库存调拨单"，实际调拨单在本表）。
+**索引**: 无其他代码声明。库存调拨单（接口路径 `/erp/stock-move`；注：ErpStockCheckController 的 Swagger @Tag 曾误写为"库存调拨单"，v2026.11 已修正为"ERP 库存盘点单"，详见 pitfalls.md 7.1）。
 
 #### ErpStockMoveItemDO (erp_stock_move_item)
 

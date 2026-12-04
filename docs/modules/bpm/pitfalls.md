@@ -8,14 +8,14 @@
 
 **问题**: 在定时器超时（延迟器、审批超时）、SIMPLE 触发器等 Flowable 异步路径里执行自定义代码时，`TenantContextHolder.getTenantId()` 返回 null，导致后续调用 system 模块接口或业务 Mapper 时查不到数据。
 
-**原因**: Flowable 的 Job 执行线程不是请求线程，TenantContextHolder 基于 ThreadLocal，天然为空。框架自身代码对此有大量防御：`BpmTaskCandidateInvoker.calculateUsersByTask` 的注释明确写了"解决极端情况下，Flowable 异步调用，导致租户 id 丢失的情况。例如说，SIMPLE 延迟器在 trigger 的时候！！！"，并用 `FlowableUtils.execute(execution.getTenantId(), ...)` 包裹；`BpmTaskEventListener` 的 taskCreated/taskAssigned/taskCompleted 都做了同样包装，而 timerFired 委托的 `BpmTaskServiceImpl.processTaskTimeout`、`triggerTask`、`processChildProcessTimeout`、`processTaskAssigned`（注释："需要基于 instance 设置租户编号，避免 Flowable 内部异步执行时【例如：超时自动通过】丢失租户编号"）内部也按实体 / 任务的 tenantId 包装。
+**原因**: Flowable 的 Job 执行线程不是请求线程，TenantContextHolder 基于 ThreadLocal，天然为空。框架自身代码对此有大量防御：`BpmTaskCandidateInvoker.calculateUsersByTask` 的注释明确写了"解决极端情况下，Flowable 异步调用，导致租户 id 丢失的情况。例如说，SIMPLE 延迟器在 trigger 的时候！！！"，并用 `FlowableUtils.execute(execution.getTenantId(), ...)` 包裹；`BpmTaskEventListener` 的 taskCreated/taskAssigned/taskCompleted 都做了同样包装，而 timerFired 委托的 `BpmTaskUpdateServiceImpl.processTaskTimeout`、`triggerTask`、`processChildProcessTimeout`、`processTaskAssigned`（注释："需要基于 instance 设置租户编号，避免 Flowable 内部异步执行时【例如：超时自动通过】丢失租户编号"）内部也按实体 / 任务的 tenantId 包装。
 
 **解决**: 自定义 Flowable 监听器、JavaDelegate、Trigger 时，必须从 Flowable 实体上取 tenantId 后用 `FlowableUtils.execute(tenantId, runnable)` 包裹业务逻辑，不要直接裸写：
 
 ```java
 // BpmTaskEventListener 的标准姿势
 Task entity = (Task) event.getEntity();
-FlowableUtils.execute(entity.getTenantId(), () -> taskService.processTaskCreated(entity));
+FlowableUtils.execute(entity.getTenantId(), () -> taskUpdateService.processTaskCreated(entity));
 ```
 
 ### 1.2 bpm 业务表没有租户字段，租户过滤完全依赖查询条件
@@ -40,13 +40,13 @@ FlowableUtils.execute(entity.getTenantId(), () -> taskService.processTaskCreated
 
 **问题**: 仿照 `processTaskCreated` 写事务提交后逻辑（用 afterCommit），在"第一个节点自动通过"等场景下回调不执行。
 
-**原因**: `BpmTaskServiceImpl.processTaskCreated` / `processTaskAssigned` 的注释明确记录了该问题："部分情况下，TransactionSynchronizationManager 注册 afterCommit 监听时，不会被调用，但是 afterCompletion 可以（例如说：第一个 task 就是配置【自动通过】或者【自动拒绝】时）"，参见 yudao-cloud issue IB7V7Q。并且 afterCompletion 里还要特判 `STATUS_UNKNOWN`（第一个 task 自动通过时第二个任务设置审批人会出现该状态），先查 `getTask(task.getId()) == null` 判断任务是否真的不存在再继续。
+**原因**: `BpmTaskUpdateServiceImpl.processTaskCreated` / `processTaskAssigned` 的注释明确记录了该问题："部分情况下，TransactionSynchronizationManager 注册 afterCommit 监听时，不会被调用，但是 afterCompletion 可以（例如说：第一个 task 就是配置【自动通过】或者【自动拒绝】时）"，参见 yudao-cloud issue IB7V7Q。并且 afterCompletion 里还要特判 `STATUS_UNKNOWN`（第一个 task 自动通过时第二个任务设置审批人会出现该状态），先查 `getTask(task.getId()) == null` 判断任务是否真的不存在再继续。
 
 **解决**: 依赖事务收尾的逻辑用 `registerSynchronization` 的 `afterCompletion` 实现，并照抄对 `STATUS_ROLLED_BACK`、`STATUS_UNKNOWN` 的两个防御分支，不要改回 afterCommit。
 
 ### 2.3 同一个 Service 内部调用带注解的方法会绕过 AOP 代理
 
-**问题**: 在 `BpmTaskServiceImpl` 内部直接调用本类的 `approveTask`/`rejectTask` 时，方法上的 `@DataPermission(enable = false)` 与 `@Transactional` 注解不生效，可能因数据权限过滤查不到数据导致自动审批失败。
+**问题**: 在 `BpmTaskUpdateServiceImpl` 内部直接调用本类的 `approveTask`/`rejectTask` 时，方法上的 `@DataPermission(enable = false)` 与 `@Transactional` 注解不生效，可能因数据权限过滤查不到数据导致自动审批失败。
 
 **原因**: Spring AOP 基于代理。该类专门提供了 `getSelf()`（注释："获得自身的代理对象，解决 AOP 生效问题"，用 `SpringUtil.getBean(getClass())` 获取代理），`processTaskCreated`、`processTaskAssigned` 里的自动通过/转办都走 `getSelf().approveTask(...)`。但 `processTaskTimeout`（超时自动同意/拒绝）里是直接 `approveTask(...)` 直调，注解被绕过，属于已知不一致。
 
@@ -58,7 +58,7 @@ FlowableUtils.execute(entity.getTenantId(), () -> taskService.processTaskCreated
 
 **问题**: 升级 Flowable 版本后回退（退回）功能阻塞；并行分支场景下取消/终止流程会走"强制删除"的兜底路径。
 
-**原因**: `yudao-dependencies/pom.xml` 明确注释 `<flowable.version>6.8.0</flowable.version> <!-- 不要升级 6.8.1：退回有 bug https://github.com/flowable/flowable-engine/issues/3944 -->`。`BpmTaskServiceImpl.returnTask` 的长注释记录了 `moveActivityIdsToSingleActivityId` 与 `moveExecutionsToSingleActivityId` 在多实例（芋道用户任务默认多实例）、flowable 6.8.1~7.2.0、8.0.0 各版本上的取舍。`moveTaskToEnd` 结尾还有兜底："如果跳转到 EndEvent 流程还未结束，执行 deleteProcessInstance 方法"（注释 TODO："目前发现并行分支情况下，会存在这个情况"），并行分支取消时不会正常走 EndEvent。另外 TODO 记录 Flowable 的 `taskCreatedAfter/taskCreatedBefore` 拼接 OR 的 bug 需要升级 7.1.0 才能修复。
+**原因**: `yudao-dependencies/pom.xml` 明确注释 `<flowable.version>6.8.0</flowable.version> <!-- 不要升级 6.8.1：退回有 bug https://github.com/flowable/flowable-engine/issues/3944 -->`。`BpmTaskUpdateServiceImpl.returnTask` 的长注释记录了 `moveActivityIdsToSingleActivityId` 与 `moveExecutionsToSingleActivityId` 在多实例（芋道用户任务默认多实例）、flowable 6.8.1~7.2.0、8.0.0 各版本上的取舍。`moveTaskToEnd` 结尾还有兜底："如果跳转到 EndEvent 流程还未结束，执行 deleteProcessInstance 方法"（注释 TODO："目前发现并行分支情况下，会存在这个情况"），并行分支取消时不会正常走 EndEvent。另外 TODO 记录 Flowable 的 `taskCreatedAfter/taskCreatedBefore` 拼接 OR 的 bug 需要升级 7.1.0 才能修复。
 
 **解决**: 不要随意升级 Flowable；确需升级时必须回归回退、加签、并行分支、超时提醒四类场景。业务建模尽量避免在并行网关分支上做"取消流程"操作。
 
@@ -66,7 +66,7 @@ FlowableUtils.execute(entity.getTenantId(), () -> taskService.processTaskCreated
 
 **问题**: 已办任务（done-page）、流程任务管理（manager-page）按创建时间区间筛选时，返回的 total 偏大、单页条数少于 pageSize，甚至翻到整页空数据。
 
-**原因**: Flowable 的 `taskCreatedAfter/taskCreatedBefore` 拼接条件是 OR（`BpmTaskServiceImpl.getTaskDonePage`、`getTaskPage` 两处 TODO 注释），框架只能把查询侧代码注释掉，改为查询后内存过滤：先 `taskQuery.count()` 拿总数、`listPage` 取当前页，再 `tasks.removeIf(...)` 过滤时间。过滤发生在分页之后，count 里包含了不满足时间的任务。注意：待办任务 `getTaskTodoPage` 仍直接调用 `taskCreatedAfter/taskCreatedBefore` 查询，同样受该 OR 拼接 bug 影响，但未改为内存过滤。
+**原因**: Flowable 的 `taskCreatedAfter/taskCreatedBefore` 拼接条件是 OR（`BpmTaskQueryServiceImpl.getTaskDonePage`、`getTaskPage` 两处 TODO 注释），框架只能把查询侧代码注释掉，改为查询后内存过滤：先 `taskQuery.count()` 拿总数、`listPage` 取当前页，再 `tasks.removeIf(...)` 过滤时间。过滤发生在分页之后，count 里包含了不满足时间的任务。注意：待办任务 `getTaskTodoPage` 仍直接调用 `taskCreatedAfter/taskCreatedBefore` 查询，同样受该 OR 拼接 bug 影响，但未改为内存过滤。
 
 **解决**: 前端理解 total 为近似值；对时间筛选准确性要求高时，自定义 SQL 按 `ACT_HI_TASKINST.START_TIME_` 过滤，不要复用 done-page / manager-page 这两个分页方法。
 
@@ -74,9 +74,9 @@ FlowableUtils.execute(entity.getTenantId(), () -> taskService.processTaskCreated
 
 **问题**: 直接查 `ACT_RU_TASK`/`ACT_HI_TASKINST` 表或自定义 SQL 时看不到任务审批状态（通过/拒绝/退回/取消）和审批意见；查询遗漏 include 参数时状态永远是 null。
 
-**原因**: `BpmTaskServiceImpl.updateTaskStatus` 的实现就是 `taskService.setVariableLocal(id, BpmnVariableConstants.TASK_VARIABLE_STATUS, status)`，reason 同理。读取时靠 `FlowableUtils.getTaskStatus/getTaskReason` 从 `getTaskLocalVariables()` 取；历史查询必须 `.includeTaskLocalVariables()`，条件过滤用 `taskVariableValueEquals(TASK_VARIABLE_STATUS, ...)`。另外待办列表会在查询后内存移除发起人节点：`tasks.removeIf(task -> task.getTaskDefinitionKey().equals(START_USER_NODE_ID))`（发起人节点自动通过，属于系统内部节点）。
+**原因**: `BpmTaskUpdateServiceImpl.updateTaskStatus` 的实现就是 `taskService.setVariableLocal(id, BpmnVariableConstants.TASK_VARIABLE_STATUS, status)`，reason 同理。读取时靠 `FlowableUtils.getTaskStatus/getTaskReason` 从 `getTaskLocalVariables()` 取；历史查询必须 `.includeTaskLocalVariables()`，条件过滤用 `taskVariableValueEquals(TASK_VARIABLE_STATUS, ...)`。另外待办列表会在查询后内存移除发起人节点：`tasks.removeIf(task -> task.getTaskDefinitionKey().equals(START_USER_NODE_ID))`（发起人节点自动通过，属于系统内部节点）。
 
-**解决**: 判断任务状态一律走 `BpmTaskService` / `FlowableUtils` 封装，不要直查表；流程实例状态同理存在流程变量 `PROCESS_INSTANCE_VARIABLE_STATUS` 中（`FlowableUtils.getProcessInstanceStatus`），Flowable 自身的 `endTime/ deleteReason` 不能替代该状态。
+**解决**: 判断任务状态一律走 `BpmTaskQueryService` / `BpmTaskUpdateService` / `FlowableUtils` 封装，不要直查表；流程实例状态同理存在流程变量 `PROCESS_INSTANCE_VARIABLE_STATUS` 中（`FlowableUtils.getProcessInstanceStatus`），Flowable 自身的 `endTime/ deleteReason` 不能替代该状态。
 
 ## 4. 部署与模型相关
 
@@ -167,3 +167,45 @@ FlowableUtils.execute(entity.getTenantId(), () -> taskService.processTaskCreated
 **原因**: `initDatabaseType` 通过 `configuration.getDataSource().getConnection()` 获取连接读取 `DatabaseMetaData`，读取后即关闭（try-with-resources）；连接池空闲时可能触发一次建连。
 
 **解决**: 属预期行为，无需处理；如需避免，可显式配置 `databaseType` 以跳过推断。
+
+## 9. 退回修改与超时跳转相关（v2026.11 新增）
+
+### 9.1 退回修改批次（revisionId）过期导致审批/重新提交失败
+
+**问题**: 任务被退回修改后，前端持有旧页面提交 approve / reject / resubmit 时报 `1_009_005_027`（TASK_REVISION_EXPIRED）"该任务的退回修改已变化，请刷新后重试"。
+
+**原因**: 「从当前节点审批」（returnApproveMode=RESUME_SOURCE）的退回不跳转任务，而是给任务打 WAIT_REVISION 状态并生成退回修改批次 revisionId（存于任务本地变量 `TASK_VARIABLE_REVISION_ID`）。批次每次退回都会重新生成、重新提交后保留；任务上存在批次时，approve/reject 必须传最新的 revisionId（`validateRevisionId`），resubmit 也按批次校验防过期提交。`getApprovalDetail` 特意先读任务再读流程变量，避免读到"修改前表单 + 新批次"的不一致组合。
+
+**解决**: 前端在审批/重新提交前先刷新审批详情，取响应中的 `revisionId`（与 `revisionTaskId` 一起返回）随请求传递；收到 1_009_005_027 时提示刷新页面而不是重试提交。
+
+### 9.2 审批超时【自动跳转】条件不满足时静默不跳转
+
+**问题**: 节点超时配置了"自动跳转"，但超时后任务没有被跳过也没有跳转，像是 bug。
+
+**原因**: 自动跳转（AUTO_JUMP，仅 SIMPLE 设计器支持）的限制条件多：目标节点必须有效、不得跨并行分支、当前流程不得存在其它节点的任务；不满足时只记录 error 日志（`BpmTaskUpdateServiceImpl.jumpTaskWhenTimeout`），任务保持审批中。跳转时会把当前节点未处理任务（含加签中、退回修改中）标记 SKIP 并记录跳转原因，流程实例标记 `PROCESS_INSTANCE_VARIABLE_TIMEOUT_JUMPED`，之后审批详情改为从当前进行中节点开始预测后续节点。
+
+**解决**: 排查时先看 error 日志中"超时自动跳转"相关输出；建模时保证自动跳转目标是同一串行链路上的后续审批节点。另外退回修改中的任务：超时提醒不发、自动同意/拒绝前会先结束退回修改，超时拒绝配置"驳回到指定节点"时直接退回、不进入退回修改。
+
+### 9.3 MySQL 初始化脚本缺少 v2026.11 新增的 bpm 字典数据
+
+**问题**: 用 `sql/mysql/ruoyi-vue-pro.sql` 初始化的库，任务状态"待修改"、评论类型"重新提交"等字典项缺失，前端下拉/翻译显示异常。
+
+**原因**: v2026.11 为 `bpm_task_status` 新增 value=8「待修改」、`bpm_comment_type` 新增 value=10「重新提交」，这两行已写入 sql/dm、highgo、kingbase、oceanbase、opengauss、oracle、postgresql、sqlserver 共 8 个方言脚本，但 `sql/mysql/ruoyi-vue-pro.sql` 中缺失对应 INSERT（疑似 upstream 合并遗漏）。
+
+**解决**: 使用 MySQL 初始化库时手工补插这两行字典数据；或等 upstream 修复后再重新同步。
+
+### 9.4 并行多实例审批人重算依赖根 execution 的本地变量
+
+**问题**: 旧版本中退回后重新进入多实例（会签/或签）节点时，审批人不会重新计算，而是沿用流程实例上遗留的同名 collection 变量。
+
+**原因**: `BpmParallelMultiInstanceBehavior.resolveNrOfInstances` 原来用 `execution.getVariable(...)` 读取，该方法会向上继承流程实例同名变量。v2026.11 已改为从多实例根 execution 读取本地变量（`getVariableLocal`），进入节点时重新计算审批人后写入本地变量，退回重入不再复用旧审批人集合。
+
+**解决**: 已修复，无需处理；自定义多实例 Behavior 时同样应使用 `getVariableLocal` 读取 collection，避免流程实例级同名变量干扰。
+
+### 9.5 审批超时【自动跳转】的部署期校验在 JDK8 兼容分支中缺失
+
+**问题**: 按 upstream v2026.11 行为，BPMN 设计器流程配置超时【自动跳转】应无法部署（1_009_002_011），SIMPLE 模型保存时跳转目标无效应报错（1_009_002_010），流程图与 SIMPLE 模型不一致应部署失败（1_009_002_012）；本仓库当前部署/保存时不报错，无效配置要到运行时超时才暴露。
+
+**原因**: upstream 06d62ed5b7 在 `BpmModelServiceImpl` 中新增了 `validateSimpleModel` / `validateSimpleModelButtons` / `validateSimpleModelTimeoutJumpMatch` 及 BPMN 侧的超时跳转边界事件校验；本仓库同步 JDK8 兼容分支的合并（742436cf20、06c364cf4b）保留 JDK8 版本的 `BpmModelServiceImpl` 时把这段校验丢弃了，但 `ErrorCodeConstants` 中 1_009_002_010/011/012 三个常量与 `BpmModelDeployFlowableTest` 的对应测试用例被保留——当前分支跑该测试类会失败。
+
+**解决**: 两条路任选：① 从 upstream 06d62ed5b7 回补 `BpmModelServiceImpl` 的校验方法（纯校验逻辑，无 JDK17 语法依赖，可直接回移植）；② 暂不回补，则在建模规范上禁止把超时执行动作配成【自动跳转】，或接受运行时 `jumpTaskWhenTimeout` 的静默兜底（见 9.2）。三个错误码常量暂为"已定义、未抛出"状态。

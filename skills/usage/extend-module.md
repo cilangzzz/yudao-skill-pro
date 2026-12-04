@@ -18,7 +18,7 @@ references:
       crm: docs/modules/crm/code-patterns.md
       erp: docs/modules/erp/code-patterns.md
       bpm: docs/modules/bpm/code-patterns.md
-      ai: docs/modules/ai/code-patterns.md
+      ai1: docs/modules/ai1/code-patterns.md
       iot: docs/modules/iot/code-patterns.md
       mp: docs/modules/mp/code-patterns.md
       report: docs/modules/report/code-patterns.md
@@ -440,13 +440,13 @@ clientClass.put(UNION_PAY_APP, UnionPayAppPayClient.class);
 ## 上下文
 
 ### 目标模块
-- 模块名称：ai
-- 模块路径：yudao-module-ai
-- Skill 文档：docs/modules/ai/code-patterns.md
+- 模块名称：ai1
+- 模块路径：yudao-module-ai1-springai
+- Skill 文档：docs/modules/ai1/code-patterns.md
 
 ### 扩展需求
 - 扩展类型：平台扩展
-- 具体需求：新增 Claude（Anthropic）AI 平台支持，需要支持对话模型和向量模型
+- 具体需求：新增 Claude（Anthropic）模型供应商支持，需要支持对话模型和向量模型
 
 ### 参考实现
 请参考模块中已有的类似实现：
@@ -863,7 +863,7 @@ public enum FileStorageEnum {
 | 模块 | 路径 | Skill 文档 |
 |-----|------|-----------|
 | pay | yudao-module-pay | docs/modules/pay/code-patterns.md |
-| ai | yudao-module-ai | docs/modules/ai/code-patterns.md |
+| ai1 | yudao-module-ai1-springai | docs/modules/ai1/code-patterns.md |
 | infra | yudao-module-infra | docs/modules/infra/code-patterns.md |
 | bpm | yudao-module-bpm | docs/modules/bpm/code-patterns.md |
 | system | yudao-module-system | docs/modules/system/code-patterns.md |

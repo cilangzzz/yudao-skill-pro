@@ -261,3 +261,5 @@ OA 请假申请，模块自带的"业务表单 + 流程审批"示例，演示如
 | bpm_oa_leave | BpmOALeaveDO | OA 请假申请（业务表单 + 流程审批示例） |
 
 > 补充：Flowable 引擎自身的表（`ACT_RE_*` 流程定义、`ACT_RU_*` 运行时、`ACT_HI_*` 历史、`ACT_GE_*` 通用存储等）由 Flowable 6 自动建表与维护，不映射为本模块的 DO，业务上通过 `bpm_process_definition_info`、`processInstanceId`/`taskId` 等字段与上述业务表关联。
+
+> v2026.11 起新增的「退回修改」等任务运行态同样**不落业务表**，全部存于 Flowable 任务本地变量（`ACT_RU_TASK` / `ACT_HI_TASKINST` 的 VariableLocal）：任务状态与审批意见（`TASK_VARIABLE_STATUS`/`TASK_VARIABLE_REASON`）、退回修改批次 `TASK_VARIABLE_REVISION_ID`、修改人 `TASK_VARIABLE_REVISION_ASSIGNEE`、退回目标节点 `TASK_VARIABLE_REVISION_TARGET_NODE`、委派归还链 `TASK_DELEGATE_RETURN_USERS`、向前加签等待人 `TASK_SIGN_WAIT_ASSIGNEE`；流程实例级新增 `PROCESS_INSTANCE_VARIABLE_TIMEOUT_JUMPED`（审批超时自动跳转标记）。自定义 SQL 直查时读不到这些字段，须通过 `FlowableUtils` / 任务本地变量读取（见 pitfalls.md 3.3、9.1）。

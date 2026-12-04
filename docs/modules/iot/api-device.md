@@ -1,6 +1,6 @@
 # 设备管理接口 (IotDeviceController)
 
-> IoT 设备全生命周期管理：设备 CRUD、网关拓扑绑定、分组管理、Modbus 连接与点位配置、设备属性（最新值/历史值）、设备消息查询与模拟发送。设备影子（/iot/device/shadow）单独见 [api-shadow.md](api-shadow.md)。
+> IoT 设备全生命周期管理：设备 CRUD、网关拓扑绑定、分组管理、Modbus 连接与点位配置、设备属性（最新值/历史值）、设备消息查询与模拟发送。设备影子（/iot/device/shadow）单独见 [api-shadow.md](api-shadow.md)；OPC UA 配置接口（/iot/device-opc-ua-config、/iot/device-opc-ua-point、/iot/opc-ua-server-*）见 [api-opcua.md](api-opcua.md)。
 
 ## 接口路径前缀
 
@@ -786,7 +786,7 @@ Excel 行 (IotDeviceImportExcelVO):
 ### 5.2 获取设备属性历史数据列表
 - **路径**: GET /iot/device/property/history-list
 - **权限**: iot:device:property-query
-- **说明**: 从时序库（TDengine / IoTDB，由 `yudao.iot.storage.type` 决定）查询指定属性的历史数据列表。
+- **说明**: 从时序库（TDengine / IoTDB / QuestDB，由 `yudao.iot.storage.type` 决定）查询指定属性的历史数据列表。
 
 **请求参数 (IotDevicePropertyHistoryListReqVO)**:
 
@@ -815,7 +815,7 @@ Excel 行 (IotDeviceImportExcelVO):
 ### 6.1 获得设备消息分页
 - **路径**: GET /iot/device/message/page
 - **权限**: iot:device:message-query
-- **说明**: 从时序库（TDengine / IoTDB）分页查询设备上下行消息日志。
+- **说明**: 从时序库（TDengine / IoTDB / QuestDB）分页查询设备上下行消息日志。
 
 **请求参数 (IotDeviceMessagePageReqVO)**:
 
@@ -892,10 +892,11 @@ Excel 行 (IotDeviceImportExcelVO):
 
 **业务逻辑**:
 1. 校验设备存在。
-2. 透传校验：method 为 `thing.raw.post` 时直接抛 DEVICE_MESSAGE_RAW_METHOD_RESERVED（透传上报只能由网关创建）；method 为 `thing.raw.push` 时，校验产品协议类型（HTTP、CoAP 不支持透传下发），并按协议规则校验 params.payload（Base64，通用协议 1~4096 字节；Modbus 必须是合法的请求 PDU，5~253 字节）。
-3. 补充消息字段：生成 messageId、reportTime、绑定 deviceId/tenantId，requestId 缺省取 messageId；透传消息把 payload 写入 raw 并清空 params。
-4. 上行消息：直接发送到 MQ（由消费者处理并记录日志）。
-5. 下行消息：需要 serverId 路由（从 Redis 获取设备当前连接的网关节点），不存在时抛 DEVICE_DOWNSTREAM_FAILED_SERVER_ID_NULL；存在则发送到对应网关，并异步记录消息日志。
+2. 透传校验：method 为 `thing.raw.post` 时直接抛 DEVICE_MESSAGE_RAW_METHOD_RESERVED（透传上报只能由网关创建）；method 为 `thing.raw.push` 时，校验产品协议类型（HTTP、CoAP 不支持透传下发；OPC UA Client 只支持属性设置，同样拒绝），并按协议规则校验 params.payload（Base64，通用协议 1~4096 字节；Modbus 必须是合法的请求 PDU，5~253 字节）。
+3. 下行校验（回复以外）：OPC UA 设备只支持 `thing.property.set`（其余 method 抛 1_050_015_100）；OPC UA / Modbus 的属性设置要求 params 为非空的属性 Map，且每个属性都是物模型中的读写属性（1_050_003_410/411）；OPC UA 还要求每个属性有**启用且可写**的点位（1_050_015_101，点位默认不可写，双重校验：biz 校验一遍、网关写入前再校验一遍）。
+4. 补充消息字段：生成 messageId、reportTime、绑定 deviceId/tenantId，requestId 缺省取 messageId；透传消息把 payload 写入 raw 并清空 params。
+5. 上行消息：直接发送到 MQ（由消费者处理并记录日志）。
+6. 下行消息：需要 serverId 路由（从 Redis 获取设备当前连接的网关节点），不存在时抛 DEVICE_DOWNSTREAM_FAILED_SERVER_ID_NULL；存在则发送到对应网关，并异步记录消息日志。
 
 **错误码**:
 
@@ -904,6 +905,12 @@ Excel 行 (IotDeviceImportExcelVO):
 | 1_050_003_000 | 设备不存在 |
 | 1_050_003_007 | 下行设备消息失败，原因：设备未连接网关 |
 | 1_050_003_400 | 透传载荷不合法（含 Base64 非法、长度越界、Modbus PDU 不合法） |
-| 1_050_003_401 | 协议（HTTP/CoAP）不支持透传下发 |
+| 1_050_003_401 | 协议（HTTP/CoAP/OPC UA Client）不支持透传下发 |
 | 1_050_003_402 | 透传上报只能由网关创建 |
+| 1_050_003_410 | 属性设置参数需要是非空的属性 Map（属性标识符 → 属性值） |
+| 1_050_003_411 | 属性不存在或不可写（物模型读写类型需要为读写） |
+| 1_050_015_100 | OPC UA 设备只支持属性设置下发，不支持服务调用、透传、配置推送、OTA 等下行消息 |
+| 1_050_015_101 | 属性没有启用且可写的 OPC UA 点位 |
 | 403 | 无 iot:device:message-raw-send 权限时，透传下发被拒绝 |
+
+> 下行 `thing.property.set` 的回复 data 为**逐属性结果 Map**（属性标识符 → `IotDevicePropertySetResultDTO{code,msg,statusCode}`，statusCode 为 OPC UA StatusCode 十六进制或 Modbus 异常码）：全部成功时回复 code=0，有失败时为网关侧 1_051_003_200。

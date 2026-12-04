@@ -21,14 +21,14 @@
 
 | 字段 | 类型 | 必填 | 校验规则 | 说明 |
 |-----|------|------|----------|------|
-| type | Integer | 是 | @NotNull、@InEnum(SocialTypeEnum) | 社交平台的类型，如 10-Gitee、20-钉钉、30-企业微信、31-微信公众号、32-微信开放平台、34-微信小程序、40-支付宝小程序 |
+| type | Integer | 是 | @NotNull、@InEnum(SocialTypeEnum) | 社交平台的类型，如 10-Gitee、20-钉钉、30-企业微信、31-微信公众号、32-微信开放平台、34-微信小程序、40-支付宝小程序、50-QQ、60-微博 |
 | code | String | 是 | @NotEmpty | 授权码 |
 | state | String | 是 | @NotEmpty | state（防 CSRF 校验值） |
 
 **响应**: CommonResult&lt;Boolean&gt;（是否绑定成功）
 
 **业务逻辑**:
-1. 调用 authSocialUser 授权获取社交用户：优先按 socialType + code + state 从数据库查询（code 一次性可用，社交登录未绑定时需复用 code）；未命中则通过 SocialClientService 构建 justauth AuthRequest 请求三方平台，保存或更新 SocialUserDO（openid、token、昵称、头像、原始 Token/用户信息等）。
+1. 调用 authSocialUser 授权获取社交用户：优先按 socialType + code + state 从数据库查询（code 一次性可用，社交登录未绑定时需复用 code）；未命中则通过 SocialClientService 构建 justauth AuthRequest 请求三方平台（管理端绑定不传 redirectUri，使用配置中的回调地址；回调地址在构造 AuthRequest 时写入，换取令牌需与发起授权时一致），保存或更新 SocialUserDO（openid、token、昵称、头像、原始 Token/用户信息等）。平台配置不完整（无 yaml 全局配置且无启用的社交应用、企业微信缺 agentId、支付宝小程序缺公钥）时抛 1_002_018_000「社交授权失败，原因是：社交平台未配置」。
 2. 若该社交用户此前绑定过其他用户，删除旧的绑定关系（按 userType + socialUserId）。
 3. 若当前用户此前绑定过同社交类型的其他账号，也删除旧绑定关系（按 userType + userId + socialType）。
 4. 插入新的 SocialUserBindDO 绑定记录（userId、userType、socialUserId、socialType），返回社交用户 openid。

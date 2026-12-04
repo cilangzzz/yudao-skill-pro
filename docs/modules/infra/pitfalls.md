@@ -4,7 +4,7 @@
 
 > 版本提示：当前仓库为 JDK8 分支（revision `2026.10-jdk8-SNAPSHOT`，Spring Boot 2.7.18），代码使用 `javax.servlet` / `javax.annotation` 而非 `jakarta`，阅读源码与二次开发时注意与 Spring Boot 3.x 版本区分。
 
-infra 模块的特殊性：它既是「平台基础设施」（配置、文件、定时任务、日志、代码生成），又被几乎所有业务模块依赖（`FileApi` 被 system/ai/mp/oa/pms/fms 消费，`ConfigApi` 被 system 消费，`WebSocketSenderApi` 被 system/im/promotion 消费）。因此 infra 出问题的影响面是全局的。
+infra 模块的特殊性：它既是「平台基础设施」（配置、文件、定时任务、日志、代码生成），又被几乎所有业务模块依赖（`FileApi` 被 system/ai1/mp/oa/pms/fms/report 消费，`ConfigApi` 被 system 消费，`WebSocketSenderApi` 被 system/im/promotion 消费，`SseSenderApi` 被 system 消费）。因此 infra 出问题的影响面是全局的。
 
 ## 1. 多租户相关
 
@@ -119,7 +119,7 @@ infra 模块的特殊性：它既是「平台基础设施」（配置、文件�
 
 **解决**:
 - 安全敏感场景优先走后端上传模式；必须直传时，在存储端（OSS 回源校验、CDN 防护）或业务侧做二次内容校验。
-- 自定义允许的文件类型时修改 `FileServiceImpl.ALLOWED_FILE_TYPES` 常量，注意它是全模块共用的白名单，收紧/放开影响所有上传方（system、ai、mp、oa、pms、fms 均通过 `FileApi` 上传）。
+- 自定义允许的文件类型时修改 `FileServiceImpl.ALLOWED_FILE_TYPES` 常量，注意它是全模块共用的白名单，收紧/放开影响所有上传方（system、ai1、mp、oa、pms、fms、report 均通过 `FileApi` 上传）。
 
 ### 5.2 文件配置被删除后，历史文件变成「死文件」，且错误以 500 而非业务错误呈现
 
@@ -140,6 +140,35 @@ infra 模块的特殊性：它既是「平台基础设施」（配置、文件�
 **解决**:
 - 需要支持 `.hex`/`.ota` 等新固件后缀时，同时修改 `ALLOWED_BINARY_EXTENSIONS` 并确认校验逻辑；不能直接放行 `application/octet-stream`，否则等于不限制类型。
 - 直传 `.bin` 的内容安全需在存储端或业务侧补齐；`infra_file.type` 会落库为 `application/octet-stream`，前端渲染或后端设置响应头时按二进制处理，不要当成已知的可下载类型。
+
+### 5.4 文件类型嗅探失败会回退为按文件名识别，classpath 上的旧 Tika Detector 可能导致 LinkageError
+
+**问题**: 升级或引入三方依赖后，正常文件的上传/下载突然大面积报 500；或排查日志发现大量「按内容识别文件类型失败，改为按文件名识别」的 warn。
+
+**原因**: Tika 4 的 `Detector` 接口与 classpath 上残留的旧 SPI 实现不兼容（如 `org.gagravarr.tika.OggDetector`），`Tika.detect` 抛出 `AbstractMethodError`（LinkageError）且 `catch (Exception)` 接不住。`FileTypeUtils.detectContent` 现在显式 `catch (Exception | LinkageError)` 回退为按文件名识别 `detectByName`，不再把正常的上传/下载打成 500；按文件名识别只走扩展名映射，不能调用 `Tika.detect(String)`（该方法同样会调用全部 SPI Detector，会再次踩坑）。类型探测本身经 `LookaheadInputStream` 只读头部最多 256KB 后重置，不会把大文件整体读入内存。
+
+**解决**:
+- 看到 warn 回退日志时，优先清理 classpath 上过期的 Tika SPI Detector 依赖，而不是忽略——回退后按扩展名识别的准确率低于内容嗅探。
+- 自定义类型识别逻辑时注意：流式探测要求入参流支持 mark/reset（`FileTypeUtils.getMineType(InputStream, name)` 会断言），包装流时用 `BufferedInputStream` 兜底。
+
+### 5.5 SftpFileClient 的远程路径固定用 / 拼接，不要带入 Windows 反斜杠
+
+**问题**: 在 Windows 上开发时把 `File.separator`（`\`）拼进 SFTP 路径，上传/下载报路径错误或行为异常。
+
+**原因**: `SftpFileClient.getFilePath` 固定用 `/` 拼接 basePath 与 path（`StrUtil.SLASH`），因为 Windows 的 `\` 会被 JSch 当作转义符。另外 FTP/SFTP 的流式读写使用独立的连接/通道，读取大文件不会阻塞共享连接。
+
+**解决**:
+- 拼接远程存储路径时永远用 `/`，不要使用 `File.separator`；本地存储（LocalFileClient）才随操作系统使用分隔符。
+- 自定义 `FileClient` 实现时同理：远程路径语义与本地文件系统无关，用 `/` 作为统一分隔符。
+
+### 5.6 自定义文件存储配置类必须注册进 @JsonSubTypes 白名单
+
+**问题**: 按「新增文件存储类型」扩展指南添加了 `XxxFileClientConfig`，保存配置后读取/重启时报「未知的 FileClientConfig 类型」，配置无法反序列化。
+
+**原因**: `FileClientConfig` 的多态反序列化由 `@JsonTypeInfo(Id.NAME, property = "@class")` + `@JsonSubTypes` 显式白名单驱动（安全加固，不按输入加载任意类）；`FileConfigDO#parse` 对缺少 `@class` 或类型不在白名单的 JSON 抛 `IllegalArgumentException`，且错误信息不携带原始 JSON。`@class` 值仍为完整类名，存量数据库配置兼容。
+
+**解决**:
+- 新增配置类时同步在 `FileClientConfig` 的 `@JsonSubTypes` 数组中注册（name 为完整类名），步骤见 [code-patterns.md](code-patterns.md) 扩展指南。
 
 ## 6. 代码生成器相关
 
@@ -192,3 +221,16 @@ infra 模块的特殊性：它既是「平台基础设施」（配置、文件�
 - `endpoint` 填 `http://127.0.0.1:9000` 这类 S3 API 地址；`domain` 填写时形如 `http://127.0.0.1:9000/ruoyi-vue-pro`，并保证前端可访问。
 - `enablePathStyleAccess=true`（RustFS 默认 PathStyle）；虚拟主机风格需服务端配置 `RUSTFS_SERVER_DOMAINS`。
 - `accessKey`/`accessSecret` 取服务端启动时配置的 `RUSTFS_ACCESS_KEY` 与密钥；初始化脚本已内置 `id=36`「RustFS 存储（示例）」，替换地址密钥即可。
+
+## 8. SSE / WebSocket 推送相关
+
+### 8.1 SSE 默认关闭，发送 API 是静默 no-op，容易误以为「发出去了」
+
+**问题**: 调用 `SseSenderApi.send(...)` 或 `/infra/sse/send-demo` 后前端收不到消息，且 `SseSenderApi` 不报错、send-demo 返回 501（全局 NOT_IMPLEMENTED，非 infra 业务错误码）。
+
+**原因**: `yudao.sse.enable` 默认 `false`（SseProperties 默认值），framework sse 包不装配 `SseMessageSender`。此时 `SseSenderApiImpl` 的三个 send 重载判空后直接 return（静默 no-op），`SseController#sendDemoMessage` 抛「SSE 未开启，请配置 yudao.sse.enable=true」。`/infra/sse/get-config` 返回 sseEnabled=false，ssePath/心跳/重连字段为 null。`WebSocketSenderApi` 同理：`yudao.websocket.enable=false` 时三个 send 重载静默返回。
+
+**解决**:
+- 使用 SSE 前在 yudao-server 的 application.yaml 把 `yudao.sse.enable` 改为 `true`，多实例部署时 sender-type 选 redis/rocketmq/kafka/rabbitmq（local 只在本实例内广播）。
+- 业务侧不要依赖发送 API 的返回值判断「送达」——关闭态是静默成功，需要确认送达时先经 get-config 判断 sseEnabled。
+- SSE 连接的建立/关闭接口（`{path}/connect`、`{path}/close`，默认 `/infra/sse/connect`、`/infra/sse/close`）由 framework sse 包的 starter SseController 提供（`cn.iocoder.yudao.framework.sse.core.controller.SseController`），与 infra 模块的 `SseController`（get-config / send-demo）是两个类，排查 404 时先确认路径前缀是 `/infra/sse`（`yudao.sse.path`）而非 `/admin-api/infra/sse`。

@@ -28,6 +28,7 @@
 | port | Integer | 是 | @NotNull | SMTP 服务器端口 |
 | sslEnable | Boolean | 是 | @NotNull | 是否开启 ssl |
 | starttlsEnable | Boolean | 是 | @NotNull | 是否开启 starttls |
+| timeout | Integer | 是 | @NotNull、@Min(0)、@Max(65535) | SMTP 读取超时，单位毫秒，0 表示不限制 |
 
 **响应**: CommonResult<Long>，数据为新建邮箱账号的编号。
 
@@ -116,6 +117,7 @@
 | port | Integer | SMTP 服务器端口 |
 | sslEnable | Boolean | 是否开启 ssl |
 | starttlsEnable | Boolean | 是否开启 starttls |
+| timeout | Integer | SMTP 读取超时，单位毫秒，0 表示不限制 |
 | createTime | LocalDateTime | 创建时间 |
 
 ### 1.6 获得邮箱账号分页
@@ -179,7 +181,7 @@
 
 | 错误码 | 说明 |
 |-------|------|
-| 1_002_024_001 | 邮件模版 code({}) 已存在 |
+| 1_002_024_001 | 邮件模版 code({}) 已存在（{} 会填入实际重复的编码） |
 
 ### 2.2 修改邮件模板
 - **路径**: PUT /system/mail-template/update
@@ -313,7 +315,7 @@
 
 **响应**: CommonResult<Long>，数据为邮件发送日志编号。
 
-**业务逻辑**: 1. 按模板编码从缓存获取邮件模板，不存在抛 MAIL_TEMPLATE_NOT_EXISTS；2. 按模板的 accountId 从缓存获取邮箱账号，不存在抛 MAIL_ACCOUNT_NOT_EXISTS；3. 校验模板声明的每个参数在 templateParams 中是否缺失，缺失抛 MAIL_SEND_TEMPLATE_PARAM_MISS；4. 将当前登录管理员的邮箱加入收件人集合，并对 to/cc/bcc 邮箱做格式校验过滤，全部为空则抛 MAIL_SEND_MAIL_NOT_EXISTS；5. 用模板参数格式化标题与内容；6. 创建发送日志：模板开启时状态为 INIT，模板禁用时状态为 IGNORE（不实际发送，仅记日志）；7. 模板开启时发送 MQ 消息（MailProducer），由消费者调用 hutool MailUtil 通过 SMTP 异步发送，并根据结果回写日志的发送状态/消息 ID/异常信息；8. 返回发送日志编号。
+**业务逻辑**: 1. 按模板编码从缓存获取邮件模板，不存在抛 MAIL_TEMPLATE_NOT_EXISTS；2. 按模板的 accountId 从缓存获取邮箱账号，不存在抛 MAIL_ACCOUNT_NOT_EXISTS；3. 校验模板声明的每个参数在 templateParams 中是否缺失，缺失抛 MAIL_SEND_TEMPLATE_PARAM_MISS；4. 将当前登录管理员的邮箱加入收件人集合，并对 to/cc/bcc 邮箱做格式校验过滤，全部为空则抛 MAIL_SEND_MAIL_NOT_EXISTS；5. 用模板参数格式化标题与内容：标题（formatMailTitle）仅做变量替换并反转义 HTML 实体，是纯文本，不按 HTML 正文解析（避免 `<`、`>` 等字符被当作标签）；正文（formatMailTemplateContent）经 Jsoup 解析——完整 HTML 文档保留 doctype/head，片段按 body 片段处理，并将 `pre` 替换为 `div` 且清除属性；6. 创建发送日志：模板开启时状态为 INIT，模板禁用时状态为 IGNORE（不实际发送，仅记日志）；7. 模板开启时发送 MQ 消息（MailProducer），由消费者调用 hutool MailUtil 通过 SMTP 异步发送，并根据结果回写日志的发送状态/消息 ID/异常信息；8. 返回发送日志编号。
 
 **错误码**:
 

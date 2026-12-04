@@ -1,12 +1,12 @@
 # 数据报表模块 (report)
 
-> 基于积木报表（JimuReport）与积木仪表盘（JimuBI）提供数据可视化报表与大屏设计能力，内置 GoView 大屏项目管理与数据集查询 API，并集成 UReport2 提供中国式报表的设计、预览与导出。
+> 基于积木报表（JimuReport）与积木仪表盘（JimuBI）提供数据可视化报表与大屏设计能力，内置 GoView 大屏项目管理与数据集查询 API，集成 UReport2 提供中国式报表的设计、预览与导出，并完整迁入 AJ-Report 提供报表目录、大屏设计、数据集/数据源、Excel 报表与匿名分享能力。
 
 ## 模块概述
 
 - **模块路径**: yudao-module-report（单模块布局，非多子模块）
-- **业务定位**: 提供数据可视化报表能力，包括打印设计、报表设计、图形设计、大屏设计等。报表与仪表盘设计器整体由积木报表（jimureport-spring-boot-starter）与积木仪表盘（jimubi-spring-boot-starter）官方组件提供，本模块只做"薄壳集成"——负责将 yudao 的登录认证、租户、权限体系桥接给积木组件，并自带一套 GoView 大屏项目管理与数据集查询接口。此外，模块集成 UReport2（中国式报表），模板以 XML 存于 `report_ureport_file` 表并按租户隔离，通过自定义 `ReportProvider`（`db:` 前缀）实现数据库存储与多实例缓存一致性，并由自建 `UReport2SecurityFilter` 补齐 `/ureport/**` 的登录、租户与权限校验。
-- **技术栈**: Spring Boot 2.7.18 / MyBatis-Plus / 积木报表 jimureport-spring-boot-starter 2.3.4 / 积木仪表盘 jimubi-spring-boot-starter 2.3.2 / UReport2 ureport2-spring-boot-starter 2.0.1（cn.iocoder 的 JDK8 适配分支）/ Redis / MapStruct / JdbcTemplate
+- **业务定位**: 提供数据可视化报表能力，包括打印设计、报表设计、图形设计、大屏设计等。报表与仪表盘设计器整体由积木报表（jimureport-spring-boot-starter）与积木仪表盘（jimubi-spring-boot-starter）官方组件提供，本模块只做"薄壳集成"——负责将 yudao 的登录认证、租户、权限体系桥接给积木组件，并自带一套 GoView 大屏项目管理与数据集查询接口。此外，模块集成 UReport2（中国式报表），模板以 XML 存于 `report_ureport_file` 表并按租户隔离，通过自定义 `ReportProvider`（`db:` 前缀）实现数据库存储与多实例缓存一致性，并由自建 `UReport2SecurityFilter` 补齐 `/ureport/**` 的登录、租户与权限校验。模块还完整迁入 AJ-Report（大屏报表 + Excel 报表）：报表目录、大屏设计、数据集（sql/http）、数据源（15 种类型）、Excel 报表、分享与匿名访问全部为 yudao 自研实现，数据落在 9 张 `report_aj_*` 表。
+- **技术栈**: Spring Boot 2.7.18 / MyBatis-Plus / 积木报表 jimureport-spring-boot-starter 2.3.4 / 积木仪表盘 jimubi-spring-boot-starter 2.3.2 / UReport2 ureport2-spring-boot-starter 2.0.1（cn.iocoder 的 JDK8 适配分支）/ AJ-Report 自研迁移（Groovy 数据转换 / PDFBox 导 PDF / Druid WallProvider SQL 校验）/ Redis / MapStruct / JdbcTemplate
 
 ## 设计原则
 
@@ -20,17 +20,20 @@
 | 多实例缓存一致性 | 解析后的模板定义仅缓存在本地（key = 租户编号:规范化模板名），Redis 只保存随机版本号；保存/删除先落库（无外层事务、自动提交）再刷新版本号，各实例版本号不一致即重新加载解析 |
 | 过滤器补齐安全 | `/ureport/**` 不属于 `/admin-api`，`TenantSecurityWebFilter` 不处理，由自建 `UReport2SecurityFilter` 补齐登录校验（必须为 ADMIN 用户）、租户上下文注入与越权比对、租户合法性校验与权限分级 |
 | 多数据库适配 | DO 使用 `@KeySequence` 兼容 Oracle、PostgreSQL、Kingbase、DB2、H2 的主键自增 |
-| 数据直查 | GoView 数据集查询直接基于 `JdbcTemplate` 执行 SQL，返回 `dimensions`（列名元数据）+ `source`（明细行 Map 列表）的通用图表结构 |
+| 数据直查 | GoView 数据集查询直接基于 `JdbcTemplate` 执行 SQL（Druid WallProvider 校验为单条只读 SELECT），返回 `dimensions`（列名元数据）+ `source`（明细行 Map 列表）的通用图表结构 |
+| AJ 脚本分级管控 | AJ 数据集的 JS/Groovy 脚本由独立权限 `report:aj:data-set:script` 控制：新增/修改/复制含脚本的内容、测试预览未保存脚本、校验参数均要求该权限（Service 内动态校验） |
+| 匿名分享最小披露 | AJ 匿名分享按库中分享记录定位租户（不信任请求头租户编号）；分享码只在创建响应出现一次；登录即可访问的精简接口（data-set/simple-list、data-set/get-by-code、data-source/simple-list）只返回最少字段 |
 
 ## 核心功能点
 
 | 功能域 | 说明 | 关键实体 |
 |-----|------|---------|
 | GoView 项目管理 | GoView 大屏项目的创建、更新、删除、查询与"我的项目"分页（按 creator 过滤） | GoViewProjectDO |
-| GoView 数据查询 | 为大屏图表提供 SQL 数据集查询（JdbcTemplate 直查）与 HTTP 数据集查询示例接口 | 无（直连 JdbcTemplate） |
+| GoView 数据查询 | 为大屏图表提供 SQL 数据集查询与 HTTP 数据集查询示例接口；SQL 查询经 Druid WallProvider 校验为单条只读 SELECT（超时 300s、结果上限 10 万行、禁注释/HINT/变量赋值/deny 函数），仅支持 MySQL/MariaDB/PostgreSQL | 无（直连 JdbcTemplate） |
 | 积木报表集成 | 打印设计、报表设计、图形设计等报表能力，Token/角色/租户/权限桥接 | 无（表由 starter 自建） |
-| 积木仪表盘集成 | JimuBI 大屏/仪表盘设计能力，字典与日志扩展服务（按需启用） | 无（表由 starter 自建） |
+| 积木仪表盘集成 | JimuBI 大屏/仪表盘设计能力，字典与日志扩展服务（已注册为 Bean 并 @Primary，当前为接口默认实现，可在其中对接 yudao 字典/日志） | 无（表由 starter 自建） |
 | UReport2 中国式报表集成 | 模板以 XML 存于数据库（按租户隔离），支持设计、预览、打印与 Excel/PDF/Word 导出；多实例模板缓存通过 Redis 版本号保持一致；`/ureport/**` 由自建过滤器完成登录、租户与设计/查看权限分级校验；管理后台仅提供模板列表与删除 | UReport2FileDO |
+| AJ-Report 报表/大屏/Excel | 报表目录（screen/excel 两类）、大屏设计（组件整组替换 + 乐观锁、导出/导入 ZIP）、数据集（sql/http + 查询参数/数据转换/JS/Groovy 脚本/动态 SQL/内存缓存）、数据源（15 种类型，连接配置 JSON 存储）、Excel 报表（Luckysheet 工作簿 + 预览/导出 xlsx/PDF）、报表分享（分享码 + HS256 访问令牌）与匿名访问 | AjReportDO、AjDashboardDO、AjDataSetDO、AjDataSourceDO、AjExcelDO、AjShareDO 等 9 张 report_aj_* 表 |
 
 ## API 接口索引
 
@@ -52,8 +55,22 @@
 
 | 接口路径 | HTTP方法 | 说明 | 权限标识 |
 |---------|---------|------|---------|
-| /report/go-view/data/get-by-sql | 任意（@RequestMapping 未限定方法） | 使用 SQL 查询数据，返回 dimensions + source 结构 | report:go-view-data:get-by-sql |
+| /report/go-view/data/get-by-sql | POST | 使用 SQL 查询数据，返回 dimensions + source 结构；仅允许单条只读 SELECT（Druid WallProvider 校验），超时 300s、上限 10 万行 | report:go-view-data:get-by-sql |
 | /report/go-view/data/get-by-http | 任意（@RequestMapping 未限定方法） | 使用 HTTP 查询数据（仅为示例接口，返回随机 PV/UV 数据，实际应为每个查询单独写接口） | report:go-view-data:get-by-http |
+
+### AJ-Report 报表目录 / 大屏 / 数据集 / 数据源 / Excel / 分享 (AjReportController 等 7 个 Controller)
+
+前缀：`/report/aj/*`，共 52 个端点（含 8 个匿名分享访问端点），明细见 [api-ajreport.md](api-ajreport.md)
+
+| 接口组 | 前缀 | 端点数 | 说明 |
+|-------|------|-------|------|
+| AJ 报表目录 | /report/aj/report | 7 | screen/excel 两类报表的目录与编码入口；delete 连带删除大屏、Excel 内容，删除后同编码可重建 |
+| AJ 大屏 | /report/aj/dashboard | 6 | 大屏详情、保存（组件整组替换 + 乐观锁）、单图层数据、表格分页取数、导出/导入 ZIP |
+| AJ 数据集 | /report/aj/data-set | 13 | sql/http 数据集 CRUD、复制、测试预览、导出/导入 JSON、JS 参数校验、simple-list 与 get-by-code（最少披露） |
+| AJ 数据源 | /report/aj/data-source | 9 | 15 种数据源 CRUD（口令脱敏返回）、连接测试、类型表单字段、simple-list |
+| AJ Excel 报表 | /report/aj/excel | 4 | 详情、保存（乐观锁）、预览、导出 xlsx/PDF |
+| AJ 报表分享 | /report/aj/share | 5 | 创建（分享码只在创建响应出现一次）、分页、延期、删除、批量删除 |
+| AJ 匿名分享访问 | /report/aj/share-access | 8 | @PermitAll + @TenantIgnore；分享码换 HS256 访问令牌（请求头默认 Aj-Share-Token），按分享记录定位租户 |
 
 ### UReport2 报表模板 (UReport2FileController)
 
@@ -81,9 +98,9 @@
 | 桥接类 | 作用 |
 |-------|------|
 | JmReportTokenServiceImpl | 实现 JimuReport `JmReportTokenServiceI`：verifyToken 校验、getUsername 用户编号、getRoles 超管映射 jimu admin、getPermissions 映射 drag 权限指令、getTenantId 租户透传、customApiHeader 解决 API 数据集 Token 传递 |
-| JmOnlDragExternalServiceImpl | 实现 JimuBI `IOnlDragExternalService`：字典、分类树、用户/部门字典与日志查询（当前为默认空实现，按需扩展） |
+| JmOnlDragExternalServiceImpl | 实现 JimuBI `IOnlDragExternalService`：字典、分类树、用户/部门字典与日志查询（已注册为 Bean 并 @Primary，当前为接口默认实现，可在其中对接 yudao 字典/日志体系） |
 | SecurityConfiguration | 对 `/jmreport/**`、`/drag/**`、`/jimubi/**` 放行 Spring Security 过滤，并放行 `GET /ureport/res/ureport-asserts/**`（UReport2 静态资源） |
-| JmReportConfiguration | `@ComponentScan("org.jeecg.modules.jmreport")` 扫描积木包并注册上述 Bean |
+| JmReportConfiguration | `@ComponentScan("org.jeecg.modules.jmreport")` 扫描积木包并注册上述 Bean；另注册 AI 助手兼容处理器（Spring AI 2.x 无 OpenAiApi 时，把积木扫描到的 `IJimuAiAssistantService` 实现替换为「未配置」实现，避免启动失败，普通报表/大屏不受影响） |
 
 ## 数据模型
 
@@ -91,8 +108,17 @@
 |-----|------|---------|---------|
 | report_go_view_project | GoView 项目表，每个大屏图表对应一个项目 | BaseDO | name（项目名称）、pic_url（预览图 URL）、content（报表内容，JSON 字符串）、status（发布状态，复用 CommonStatusEnum：0 已发布/1 未发布）、remark（备注） |
 | report_ureport_file | UReport2 报表模板表，按租户隔离，存储 UReport2 的 XML 模板内容 | TenantBaseDO | name（模板名称，不含存储前缀，varchar(128)）、content（UReport2 XML 模板内容）、tenant_id（租户编号） |
+| report_aj_report | AJ 报表目录表，screen/excel 两类报表的编码入口 | BaseDO | code（编码）、name、type（screen/excel）、status、version（乐观锁） |
+| report_aj_dashboard | AJ 大屏主表，一屏一条 | BaseDO | report_code、width/height、preset_line（时间轴）、refresh_seconds、fit_mode（自适应模式）、version（乐观锁） |
+| report_aj_dashboard_widget | AJ 大屏组件表，保存时整组替换 | BaseDO | report_code、type、setup/data/collapse/position/options（JSON）、sort |
+| report_aj_data_set | AJ 数据集表，sql/http 两类 | BaseDO | code（编码）、type、source_code（数据源编码）、query（查询配置/动态 SQL）、cache_time（缓存秒数）、version（乐观锁） |
+| report_aj_data_set_param | AJ 数据集查询参数表，按 set_code 关联 | BaseDO | set_code、name、description、type、sample_value、required、validation_script（JS 校验）、sort |
+| report_aj_data_set_transform | AJ 数据集数据转换表，按 set_code 关联 | BaseDO | set_code、type（js/javaBean/dict）、transform_script、stage、sort |
+| report_aj_data_source | AJ 数据源表，连接配置 JSON 存 config | BaseDO | code（编码）、type（15 种）、config（JSON，口令详情接口置空返回）、version（乐观锁） |
+| report_aj_excel | AJ Excel 报表内容表，Luckysheet 工作簿 JSON | BaseDO | report_code（唯一）、set_codes（逗号分隔字符串，StringListTypeHandler）、set_param、content（工作簿 JSON）、version（乐观锁） |
+| report_aj_share | AJ 报表分享表，分享码只在创建响应出现一次 | TenantBaseDO | code（分享编码，唯一索引）、expire_time、token_seed（32 字节随机种子）、password（分享码）、report_code、report_type |
 
-> 说明：模块自建 2 张表，分别对应 GoViewProjectDO（BaseDO）与 UReport2FileDO（TenantBaseDO）。注意 `report_go_view_project` 虽只继承 BaseDO（DO 无 tenantId 字段），但租户插件仍会自动追加 `tenant_id` 条件，物理表必须含 `tenant_id` 列（见 [pitfalls.md](pitfalls.md) 1.1）。积木报表/仪表盘运行所需的 `jimu_*`、`onl_drag_*` 等表由官方 starter 维护，不属于本模块 DO。UReport2 另依赖 Redis 存储模板版本号（`report:ureport2_file_version:{tenantId}:{file}`）。
+> 说明：模块自建 11 张表——GoViewProjectDO（BaseDO）、UReport2FileDO（TenantBaseDO）与 9 张 AJ 表（仅 AjShareDO 继承 TenantBaseDO，其余 8 张继承 BaseDO；但 9 张物理表全部含 `tenant_id` 列，依赖租户插件自动追加条件，与 `report_go_view_project` 同型，见 [pitfalls.md](pitfalls.md)）。注意：9 张 `report_aj_*` 表的生产 DDL 目前不在种子 SQL（`sql/mysql/ruoyi-vue-pro.sql` 只有 5 个 AJ 字典类型及字典项），表结构唯一来源是测试资源 `yudao-module-report/src/test/resources/sql/create_tables.sql`（H2 方言）。积木报表/仪表盘运行所需的 `jimu_*`、`onl_drag_*` 等表由官方 starter 维护，不属于本模块 DO。UReport2 另依赖 Redis 存储模板版本号（`report:ureport2_file_version:{tenantId}:{file}`）；AJ 分享码输错计数存 Redis（`report:aj:share_verify_fail:{shareCode}`），AJ 数据集结果缓存为节点内存缓存（不走 Redis）。
 
 ## 设计模式
 
@@ -102,6 +128,9 @@
 | 适配器模式（UReport2） | UReport2DatabaseReportProvider（实现 `ReportProvider`） | 将 UReport2 的模板读写抽象适配到数据库存储（`report_ureport_file`），取代其默认文件存储 |
 | 缓存一致性模式 | UReport2ReportDefinitionCache（实现 `ReportDefinitionCache`） | 本地缓存解析后的模板定义，Redis 只存版本号，通过版本号比对实现多实例缓存失效 |
 | 请求包装器模式 | UReport2SessionRequestWrapper、UReport2ErrorLogRequestWrapper | 包装 HttpServletRequest，分别提供稳定 Session 编号与异常日志脱敏 |
+| 策略模式（AJ 数据源） | AjDataSourceTypeEnum（Family JDBC/HTTP/MONGODB/REDIS）+ AjDataSourceExecutor | 按 15 种数据源类型路由到不同取数实现（JDBC/HTTP/MongoDB/Redis） |
+| SQL 模板模式（AJ） | AjSqlTemplate、AjSqlXmlTemplate | 数据集 SQL 参数绑定与 MyBatis 动态标签（动态 SQL）解析 |
+| 乐观锁模式（AJ） | AjDashboardDO/AjExcelDO/AjDataSetDO/AjDataSourceDO 的 version 字段 | 大屏、Excel、数据集、数据源保存均带版本号，冲突报 AJ_DATA_VERSION_CONFLICT（1_003_002_001） |
 
 ## 依赖关系
 
@@ -109,7 +138,8 @@
   - Framework starter: yudao-spring-boot-starter-web、yudao-spring-boot-starter-security、yudao-spring-boot-starter-mybatis、yudao-spring-boot-starter-biz-tenant、yudao-spring-boot-starter-redis、yudao-spring-boot-starter-excel、yudao-spring-boot-starter-test
   - 业务模块: yudao-module-system（提供 `RoleCodeEnum` 超管角色编码；另通过 framework 的 OAuth2TokenCommonApi、PermissionCommonApi 完成 token 校验与权限查询）
   - 第三方: jimureport-spring-boot-starter 2.3.4（积木报表）、jimubi-spring-boot-starter 2.3.2（积木仪表盘）、ureport2-spring-boot-starter 2.0.1（UReport2，版本由 yudao-dependencies 管理）
-  - 中间件: Redis（UReport2 模板版本号缓存；由 yudao-spring-boot-starter-redis 提供）
+  - AJ-Report 相关: groovy（数据集 Groovy javaBean 数据转换）、pdfbox（Excel 报表导出 PDF）、mongodb-driver-sync（optional，MongoDB 数据源）、com.sap.cloud.db.jdbc:ngdbc（optional，SAP HANA）
+  - 中间件: Redis（UReport2 模板版本号缓存、AJ 分享码输错计数；由 yudao-spring-boot-starter-redis 提供）
 - **下游**（依赖本模块）: 无。模块在根 `pom.xml` 的 `<modules>` 与 `yudao-server/pom.xml` 的依赖中默认被注释，未随 yudao-server 启用；启用需手动取消两处注释。
 - **运行期开关**: UReport2 由 `ureport.enabled` 控制（`@ConditionalOnProperty`，默认开启）；关闭后不注册模板缓存、ReportProvider 与 SecurityFilter，但 `UReport2FileService` 仍可保存与删除模板。
 
@@ -119,6 +149,7 @@
 - [api-goview-data.md](api-goview-data.md) - GoView 数据查询
 - [api-jmreport.md](api-jmreport.md) - 积木报表集成
 - [api-ureport2.md](api-ureport2.md) - UReport2 中国式报表集成
+- [api-ajreport.md](api-ajreport.md) - AJ-Report 报表/大屏/数据集/数据源/Excel/分享
 - [data-model.md](data-model.md) - 数据模型详情
 - [pitfalls.md](pitfalls.md) - 注意事项与已知坑点
 - [code-patterns.md](code-patterns.md) - 代码模式与扩展指南

@@ -6,7 +6,7 @@
 
 - **模块路径**: yudao-module-pay
 - **业务定位**: 作为平台的支付中台，向其他业务模块（如 mall 交易）提供创建支付单、发起退款、发起转账、操作钱包余额等标准化 API。内部通过渠道客户端（PayClient）抽象屏蔽支付宝/微信等三方 SDK 差异，并通过定时任务保证订单状态最终一致、回调通知可靠送达。
-- **技术栈**: Spring Boot 3.x / MyBatis-Plus / Swagger v3（springdoc）/ Redis / 支付宝 SDK（alipay-sdk-java 4.40.607.ALL）/ 微信支付 SDK（weixin-java-pay）/ XXL-Job 定时任务 / Excel 导出
+- **技术栈**: Spring Boot 2.7.18（JDK8）/ MyBatis-Plus / Swagger v3（springdoc）/ Redis / 支付宝 SDK（alipay-sdk-java 4.40.607.ALL，模块 pom 显式指定）/ 微信支付 SDK（weixin-java-pay）/ Quartz 定时任务（框架 `JobHandler`）/ Excel 导出
 
 ## 设计原则
 
@@ -16,7 +16,7 @@
 | 商户与支付分离 | 业务方只依赖 `api/` 包下的 PayOrderApi 等接口，通过 `merchantOrderId` 关联，支付细节完全收敛在 pay 模块内 |
 | 状态机驱动 | 支付单/退款单/转账单均有明确状态枚举（待支付/成功/退款/关闭等），状态流转全部在 Service 层校验 |
 | 可靠回调通知 | 支付结果通过 `PayNotifyTask` 异步通知业务方，失败自动重试（PayNotifyJob），每次尝试记录 `PayNotifyLog` |
-| 定时任务兜底 | 订单过期（PayOrderExpireJob）、支付/退款/转账状态同步（PayOrderSyncJob 等）由 XXL-Job 定时补偿，保证最终一致 |
+| 定时任务兜底 | 订单过期（PayOrderExpireJob）、支付/退款/转账状态同步（PayOrderSyncJob 等）由 Quartz 定时补偿（框架 `JobHandler`），保证最终一致 |
 | 多租户隔离 | `pay_channel`、`pay_notify_task` 继承 TenantBaseDO 按租户隔离；三方回调入口使用 `@TenantIgnore` + 请求头解析租户 |
 
 ## 核心功能点

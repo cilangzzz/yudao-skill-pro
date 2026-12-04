@@ -11,7 +11,7 @@
 
 ## 1. 敏感词管理（ImSensitiveWordManagerController）
 
-敏感词通过 houbb sensitive-word 库（trie 树）构建检测器，支持忽略大小写、全/半角、数字风格（中文/阿拉伯）、繁简体；按租户维度缓存检测器实例，每分钟异步比对 `max(update_time)` 增量刷新，CRUD 后立即失效本机缓存，多实例部署最长 1 分钟内收敛。
+敏感词通过 houbb sensitive-word 库（trie 树）构建检测器，支持忽略大小写、全/半角、数字风格（中文/阿拉伯）、繁简体；**词库只认后台配置**——构建时以 `wordAllow(WordAllows.empty())` 清空库内置白名单（避免「曹操」「幸运」等默认放行词屏蔽已启用的敏感词）；按租户维度缓存检测器实例，每分钟异步比对 `max(update_time)` 增量刷新，CRUD 后立即失效本机缓存，多实例部署最长 1 分钟内收敛。
 
 ### 1.1 新增敏感词
 
@@ -224,7 +224,7 @@
 
 | 字段 | 类型 | 说明 |
 |-----|------|------|
-| dates | List\<LocalDateTime\> | 横轴日期序列（每天 00:00:00，前端按需取日期部分） |
+| dates | List\<String\> | 横轴日期序列（yyyy-MM-dd） |
 | series | Map\<String, List\<Long\>\> | 数据系列：key 为 private（私聊）/ group（群聊），value 为与 dates 等长的计数数组 |
 
 **业务逻辑**:

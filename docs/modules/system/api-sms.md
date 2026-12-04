@@ -541,4 +541,6 @@
 | 1_002_013_001 | 模板参数({})缺失 | 短信发送 |
 | 1_002_013_002 | 短信模板不存在 | 短信发送 |
 
-> 注：短信验证码相关错误码（1_002_014_000~1_002_014_005，如「验证码不存在」「验证码已过期」「超过每日短信发送数量」「短信发送过于频繁」等）由 SmsCodeService 提供，经 AuthController（短信验证码发送/校验、短信登录）与 SmsCodeApi 暴露，不在本域控制器的端点中直接出现。
+> 注：短信验证码相关错误码（1_002_014_000~1_002_014_008：000 验证码不存在、001 已过期、002 已使用、004 超过每日发送数量、005 发送过于频繁、006 验证码错误次数过多、007 超过当前 IP 每日发送数量、008 超过当前 IP 每小时发送数量）由 SmsCodeService 在发送/校验链路抛出（含经 SmsCodeApi 暴露给 member 的手机号注册场景 scene=5，SmsSceneEnum.MEMBER_REGISTER），经 AuthController（短信验证码发送/校验、短信登录）与 SmsCodeApi 暴露，不在本域控制器的端点中直接出现。
+>
+> 验证码风控配置（yudao.sms-code 新增）：send-maximum-quantity-per-ip-per-day（默认 20，按自然日分桶）、send-maximum-quantity-per-ip-per-hour（默认 10，按自然小时分桶）、validate-maximum-quantity（默认 5，每个验证码最大校验错误次数）；对应 Redis key：sms_code_send_ip_count:{yyyyMMdd}:{ip}、sms_code_send_ip_hour_count:{yyyyMMddHH}:{ip}、sms_code_validate_count:{id}。

@@ -1,297 +1,98 @@
-# AI1 Agent 编排接口 (Ai1AgentController)
+# Agent 编排与长期记忆接口 (AiAgentController / AiAgentMemoryController)
 
-> Agent 是 ai1 模块（yudao-module-ai1-springai）的编排核心：`Ai1AgentDO`（表 `ai1_agent`）以七个配置项——对话模型（`providerId` + `modelId`，须为 CHAT 类型）、系统指令 `systemPrompt`、知识库 `knowledgeBaseIds`、MCP 工具 `mcpIds`、SKILL 技能 `skillIds`、长期记忆开关 `memoryEnabled`、状态开关 `status`（开启后才可用于会话）——把平台的模型、RAG、工具与记忆能力聚合成一个可执行的智能体。本域管理端接口仅负责 Agent 本身的 CRUD 与状态维护；真正的编排发生在会话链路：harness 层 `Ai1SessionStreamTool#generate` 在每次消息生成时按配置装配上下文与工具，经 Redis Stream 任务队列 + worker + 结果流 + SSE 转发完成生成（详见 [api-session.md](api-session.md)）。
+> Agent 是 ai1 模块（yudao-module-ai1-springai）的编排核心：`AiAgentDO`（表 `ai1_agent`，继承 `TenantBaseDO`）以「对话模型（providerId + modelId，须为 CHAT 类型）+ 系统指令 + 技能/MCP/知识库绑定（各自带开关）+ 联网搜索 + 长期记忆开关」把平台的模型、RAG、工具与记忆能力聚合成一个智能体。本域负责 Agent 本身的「我的」管理、市场（公开）浏览与控制台管理，以及「用户 × Agent」维度长期记忆（`AiAgentMemoryDO`，表 `ai1_agent_memory`）的查看、编辑、清空与后台管理；记忆正文由归档任务 `AiAgentMemoryServiceImpl#archiveMemory`（`AiMemoryArchiveJob` 触发）按水位线 `lastMessageId` 增量生成。真正的对话编排发生在会话链路（详见 [api-session.md](api-session.md)）。
+>
+> 共 2 个 Controller、20 个端点。注意：工具（`AiToolController`）位于 `controller/admin/model` 包，归 model 域（[api-model.md](api-model.md)），不在本域。
 
-## 接口路径前缀
+## 控制器索引
 
-- `/ai1/agent` (Controller: Ai1AgentController) — Agent 管理
-
----
-
-## 1. 创建 Agent
-
-- **路径**: POST /ai1/agent/create
-- **权限**: ai1:agent:create
-- **说明**: 新增一个 Agent（编排配置），初始为关闭状态
-
-**请求参数 (Ai1AgentSaveReqVO)**:
-
-| 字段 | 类型 | 必填 | 校验规则 | 说明 |
-|-----|------|-----|---------|------|
-| id | Long | 新增不传 | - | 编号 |
-| name | String | 是 | @NotEmpty、@Size(max = 100)（javax.validation） | 名称 |
-| introduction | String | 否 | @Size(max = 500) | 介绍 |
-| providerId | Long | 是 | @NotNull | 模型所属 Provider 编号 |
-| modelId | Long | 是 | @NotNull | 对话模型编号，必须为 CHAT 类型 |
-| systemPrompt | String | 否 | - | 系统指令；为空时会话生成时用 defaultSystemPrompt 替换 `{agentName}` 占位符 |
-| knowledgeBaseIds | List\<Long\> | 否 | - | 知识库编号集合（`LongListTypeHandler` 存逗号分隔字符串，如 `"1,2,3"`） |
-| mcpIds | List\<Long\> | 否 | - | MCP 编号集合 |
-| skillIds | List\<Long\> | 否 | - | SKILL 编号集合 |
-| memoryEnabled | Boolean | 否 | - | 是否开启长期记忆；开启后对话时注入记忆，并由 Job 归档已完成消息 |
-
-**响应**: CommonResult\<Long\> — 新 Agent 编号
-
-**业务逻辑**: 1. `validateChatModel(providerId, modelId)`：先经 `Ai1ModelService#getModelRespBO` 校验 Provider、模型存在且开启、归属一致，再经 `Ai1ModelTypeEnum#isChat` 校验为对话模型，否则抛 MODEL_TYPE_NOT_CHAT；2. `BeanUtils.toBean` 转 `Ai1AgentDO` 后 `setStatus(CommonStatusEnum.DISABLE.getStatus())` —— **创建后初始为关闭（1）**，需显式调用「修改 Agent 状态」开启后才能在会话中使用；3. `agentMapper.insert` 插入并返回主键。
-
-**错误码**:
-
-| 错误码 | 说明 |
-|-------|------|
-| 1_041_001_005 | 所选模型不是对话模型 |
-| 1_041_000_000 / 1_041_000_001 | 供应商不存在 / 供应商({}) 已禁用（对话模型校验） |
-| 1_041_001_000 / 1_041_001_001 / 1_041_001_004 | 模型不存在 / 模型({}) 已禁用 / 模型不属于该供应商（对话模型校验） |
-
-> 校验注意：`Ai1AgentSaveReqVO` 与本 Controller 的 `@Valid` 使用 javax.validation（本仓库为 JDK8 + Spring Boot 2.7.18，javax 校验生效）；同模块的 `Ai1AgentUpdateStatusReqVO` 误用了 jakarta.validation，其 `@NotNull` 会被 javax 验证器静默跳过。新增/改造 VO 应统一使用 javax，详见 [pitfalls.md](pitfalls.md) 1.1。
-
-## 2. 更新 Agent
-
-- **路径**: PUT /ai1/agent/update
-- **权限**: ai1:agent:update
-- **说明**: 按编号更新 Agent 的编排配置（状态不在此修改）
-
-**请求参数 (Ai1AgentSaveReqVO)**: 同 1，其中 id 必传
-
-**响应**: CommonResult\<Boolean\> — 固定 true
-
-**业务逻辑**: 1. `validateAgentExists` 校验存在（不存在抛 AGENT_NOT_EXISTS）；2. `validateChatModel` 校验对话模型（同创建）；3. `agentMapper.updateById` 全量更新。`Ai1AgentSaveReqVO` 无 status 字段，**状态只能走 update-status 接口单独修改**；`knowledgeBaseIds` / `mcpIds` / `skillIds` 三个逗号分隔字符串列经 `LongListTypeHandler` 随 updateById 一并写入。
-
-**错误码**:
-
-| 错误码 | 说明 |
-|-------|------|
-| 1_041_007_000 | Agent 不存在 |
-| 1_041_001_005 及模型/供应商段 | 同 1（对话模型校验） |
-
-## 3. 修改 Agent 状态
-
-- **路径**: PUT /ai1/agent/update-status
-- **权限**: ai1:agent:update
-- **说明**: 单独修改状态（0 开启 / 1 关闭）；开启后才可在「Agent 会话」中使用
-
-**请求参数 (Ai1AgentUpdateStatusReqVO)**:
-
-| 字段 | 类型 | 必填 | 校验规则 | 说明 |
-|-----|------|-----|---------|------|
-| id | Long | 是 | @NotNull（jakarta.validation） | 编号 |
-| status | Integer | 是 | @NotNull、@InEnum(CommonStatusEnum)，message「修改状态必须是 {value}」 | 状态：0 开启（ENABLE）/ 1 关闭（DISABLE） |
-
-**响应**: CommonResult\<Boolean\> — 固定 true
-
-**业务逻辑**: 1. `validateAgentExists` 校验存在；2. `agentMapper.updateById(new Ai1AgentDO().setId(id).setStatus(status))` —— 只带 id 与 status 两个字段，MyBatis-Plus 更新跳过 null 字段，**仅更新状态列**。状态为 0 后，会话发送消息时 `Ai1AgentService#validateAgentEnabled` 校验通过，关闭中的 Agent 发消息抛 AGENT_DISABLE。
-
-**错误码**:
-
-| 错误码 | 说明 |
-|-------|------|
-| 1_041_007_000 | Agent 不存在 |
-
-## 4. 删除 Agent
-
-- **路径**: DELETE /ai1/agent/delete
-- **权限**: ai1:agent:delete
-- **说明**: 按编号删除 Agent，级联删除会话与消息
-
-**请求参数**: 无（Query 参数 id：Long，必填，编号）
-
-**响应**: CommonResult\<Boolean\> — 固定 true
-
-**业务逻辑**: `deleteAgent(id)` 即单元素列表调用 `deleteAgentListByIds`（`@Transactional(rollbackFor = Exception.class)`）：
-1. 逐个 `validateAgentExists` 校验存在，任一不存在抛 AGENT_NOT_EXISTS 并整体回滚；
-2. `agentMapper.deleteByIds` 逻辑删除 Agent（同一事务内继续）；
-3. `sessionService.deleteSessionListByAgentIds` 级联删除该 Agent 下全部会话与消息；
-4. `memoryService.deleteMemoryListByAgentIds` 删除各用户在该 Agent 下的长期记忆；
-5. 逐个 `skillToolFactory.evict(id)`：摘除 `Ai1SkillToolFactory` 的 SKILL 物化快照缓存，并 `FileUtil.del` 删除本地沙箱目录 `agent_{agentId}`。
-
-> 注意：第 5 步的缓存摘除与本地目录删除不参与 DB 事务——若事务最终回滚，目录已被删除，下次会话装配 SKILL 时 `sync` 会因 `.fingerprint` 指纹校验失败自动整目录重建，不会误用空目录。
-
-**错误码**:
-
-| 错误码 | 说明 |
-|-------|------|
-| 1_041_007_000 | Agent 不存在 |
-
-## 5. 批量删除 Agent
-
-- **路径**: DELETE /ai1/agent/delete-list
-- **权限**: ai1:agent:delete
-- **说明**: 按编号列表批量删除 Agent，级联删除会话与消息
-
-**请求参数**: 无（Query 参数 ids：List\<Long\>，必填，编号列表）
-
-**响应**: CommonResult\<Boolean\> — 固定 true
-
-**业务逻辑**: 与单删共用 `Ai1AgentService#deleteAgentListByIds(List<Long>)` 事务逻辑（单删即单元素列表）：逐个校验存在 → 批量删 Agent → 级联删会话/消息/长期记忆 → 逐个清理 SKILL 物化沙箱。注意事项同 4。
-
-**错误码**:
-
-| 错误码 | 说明 |
-|-------|------|
-| 1_041_007_000 | Agent 不存在 |
-
-## 6. 获得 Agent
-
-- **路径**: GET /ai1/agent/get
-- **权限**: ai1:agent:query
-- **说明**: 按编号查询单个 Agent 详情（含 Provider / 模型名称回填）
-
-**请求参数**: 无（Query 参数 id：Long，必填，编号）
-
-**响应**: CommonResult\<Ai1AgentRespVO\>
-
-| 字段 | 类型 | 说明 |
-|-----|------|------|
-| id | Long | 编号 |
-| name | String | 名称 |
-| introduction | String | 介绍 |
-| providerId | Long | 模型所属 Provider 编号 |
-| providerName | String | Provider 名称（回填） |
-| modelId | Long | 对话模型编号 |
-| modelName | String | 对话模型名称（回填） |
-| systemPrompt | String | 系统指令 |
-| knowledgeBaseIds | List\<Long\> | 知识库编号集合 |
-| mcpIds | List\<Long\> | MCP 编号集合 |
-| skillIds | List\<Long\> | SKILL 编号集合 |
-| memoryEnabled | Boolean | 是否开启长期记忆 |
-| status | Integer | 状态（0 开启 / 1 关闭，CommonStatusEnum） |
-| createTime | LocalDateTime | 创建时间 |
-| updateTime | LocalDateTime | 更新时间 |
-
-**业务逻辑**: 1. `agentMapper.selectById` 查询，agent 为 null 时响应 data 返回 null；2. 私有 `buildAgentRespVO` → `buildAgentRespVOList`：批量 `providerService.getProviderMap` / `modelService.getModelMap` 后，把 `providerName`、`modelName` 回填进 RespVO。
-
-## 7. 获得 Agent 分页
-
-- **路径**: GET /ai1/agent/page
-- **权限**: ai1:agent:query
-- **说明**: 分页查询 Agent 列表（管理后台列表页）
-
-**请求参数 (Ai1AgentPageReqVO，继承 PageParam)**:
-
-| 字段 | 类型 | 必填 | 校验规则 | 说明 |
-|-----|------|-----|---------|------|
-| pageNo / pageSize | Integer | 是 | 同 PageParam（@NotNull、@Min(1)，pageSize @Max(200)，默认 1 / 10） | 分页参数 |
-| name | String | 否 | - | 名称，模糊匹配（LIKE） |
-| status | Integer | 否 | @InEnum(CommonStatusEnum) | 状态，精确匹配（0 开启 / 1 关闭） |
-
-**响应**: CommonResult\<PageResult\<Ai1AgentRespVO\>\> — 列表项字段同 6
-
-**业务逻辑**: 1. `Ai1AgentMapper#selectPage`：name likeIfPresent 模糊、status eqIfPresent 精确，`orderByAsc(id)` 按 id 升序；2. 结果经 `buildAgentRespVOList` 批量拼接 `providerName` / `modelName` 后返回。
-
-## 8. 获得 Agent 精简列表
-
-- **路径**: GET /ai1/agent/simple-list
-- **权限**: 已认证（无 @PreAuthorize）
-- **说明**: 按状态筛选，不传时返回全部状态；「Agent 会话」页传 0 仅选择已开启的 Agent
-
-**请求参数**: Query 参数
-
-| 字段 | 类型 | 必填 | 校验规则 | 说明 |
-|-----|------|-----|---------|------|
-| status | Integer | 否 | @RequestParam(required = false) | 状态，参见 CommonStatusEnum：0 开启，1 关闭；不传返回全部状态 |
-
-**响应**: CommonResult\<List\<Ai1AgentRespVO\>\>（复用 `Ai1AgentRespVO`，仅回填 id、name、introduction、modelId、modelName 五个字段）
-
-**业务逻辑**: 1. `Ai1AgentService#getAgentListByStatus(status)` → `Ai1AgentMapper#selectListByStatusOrderById`：status eqIfPresent + `orderByAsc(id)`；2. Controller 内 `modelService.getModelMap` 按 modelId 批量补 `modelName` 后返回。与 MCP 域的 simple-list（固定只返回开启项）不同，本接口状态可选。
-
-**错误码**: 无业务异常分支
+| Controller | 路径前缀 | 说明 | 端点数 |
+|-----------|---------|------|-------|
+| AiAgentController | /ai1/agent | Agent 管理：我的 Agent、草稿生成、Agent 市场、可用列表、控制台管理 | 12 |
+| AiAgentMemoryController | /ai1/agent/memory | 长期记忆：我的记忆查看/编辑/清空 + 管理端查询/更新/删除 | 8 |
 
 ---
 
-## 9. Agent 的编排配置与运行时装配
+## 1. Agent 管理 (AiAgentController)
 
-Agent 管理端只落库配置，七项配置在**每次会话生成链路**中消费装配（`status` 由发送消息时的 `validateAgentEnabled` 校验，其余六项由 `Ai1SessionStreamTool#generate` 装配）：
+「我的」系列接口（my-page / get-my / create-my / update-my / delete-my / generate-draft / market-page / simple-list）**无 @PreAuthorize，仅需登录**，按归属与可见性控制访问；控制台系列接口需 `ai1:agent:*` 权限。
 
-| 配置项（Ai1AgentDO） | 运行时行为 | harness / 协作组件 |
-|---------------------|-----------|-------------------|
-| providerId + modelId | `getModelRespBO` 解析模型运行时快照（baseUrl / apiKey / model），`Ai1ModelTypeEnum#isChat` 校验；构建 OpenAI 兼容 ChatClient，缓存 key 为 `providerId:modelId:配置指纹[:sessionId]` | `Ai1ModelService#getModelRespBO`、`Ai1LlmModelFactory`、`Ai1LlmChatTool#chat` |
-| systemPrompt | 作为 SystemMessage；为空时用 defaultSystemPrompt 替换 `{agentName}` 占位符 | `YudaoAi1Properties.Session` |
-| memoryEnabled = true | `loadMemory` + `mergePrompt` 把长期记忆合并进系统指令（失败降级原指令）；对话完成后由 Job 按「安全前缀 + 水位线」归档新消息 | `Ai1MemoryTool`、`Ai1MemoryArchiveTool`、`Ai1MemoryArchiveJob` |
-| knowledgeBaseIds | 逐个 ENABLE 知识库构建 `QuestionAnswerAdvisor`（嵌入模型 + topK）；DISABLE 的知识库跳过，装配失败降级并把「知识库降级」提示写入思考流 | `Ai1KnowledgeBaseService`、`Ai1RagTool` |
-| mcpIds | MCP 服务工具桥接为 `FunctionToolCallback`（JSON Schema 透传，工具名 slugify + 64 字符截短加摘要）；禁用跳过、单服务失败跳过 | `Ai1McpToolFactory`、`Ai1McpClientTool` |
-| skillIds | ENABLE SKILL 文件树物化为本地沙箱 `{skill.root}/agent_{agentId}/`（按「编号：更新时间」指纹检测变更），装配 `SkillsTool` 与 Shell/FileSystem/Glob/Grep/ListDirectory 工具 | `Ai1SkillToolFactory`、`Ai1SkillShellTracker` |
-| status | 仅开启（0）的 Agent 可用于会话：发送消息时 `validateAgentEnabled` 校验 | `Ai1AgentService#validateAgentEnabled` |
+| 接口路径 | HTTP方法 | 说明 | 权限标识 | 请求参数 | 响应 |
+|---------|---------|------|---------|---------|------|
+| /ai1/agent/my-page | GET | 获得【我的】Agent 分页（强制 userId = 登录用户） | 已认证 | AiAgentPageReqVO（name/status/category/publicStatus + 分页） | PageResult\<AiAgentRespVO\> |
+| /ai1/agent/get-my | GET | 获得单个 Agent（可见性过滤，他人的不返回系统指令） | 已认证 | Query：id（必填） | AiAgentRespVO（不可见返回 null） |
+| /ai1/agent/create-my | POST | 创建【我的】Agent（创建者本人，默认启用、不公开） | 已认证 | AiAgentSaveReqVO | Long（新编号） |
+| /ai1/agent/update-my | PUT | 更新【我的】Agent（仅归属者；状态与公开状态不可改） | 已认证 | AiAgentSaveReqVO（id 必传） | Boolean |
+| /ai1/agent/delete-my | DELETE | 删除【我的】Agent（只删 Agent，保留会话、消息与长期记忆） | 已认证 | Query：id（必填） | Boolean |
+| /ai1/agent/generate-draft | POST | 根据描述生成 Agent 草稿（整份一次返回，只填充未保存表单，不落库） | 已认证 | AiAgentDraftGenerateReqVO（description 必填 ≤500，modelId 可选） | AiAgentDraftRespVO（name/description/welcomeMessage/presetQuestions/systemPrompt） |
+| /ai1/agent/market-page | GET | Agent 市场分页（只含已公开且启用；不返回系统指令） | 已认证 | AiAgentPageReqVO | PageResult\<AiAgentRespVO\> |
+| /ai1/agent/simple-list | GET | 可用 Agent 精简列表（会话工作台：启用且已公开或属于自己） | 已认证 | 无 | List\<AiAgentRespVO\>（仅 id/code/name/description/avatar/category/userId/publicStatus/modelId/welcomeMessage/presetQuestions/webSearchEnabled/memoryEnabled） |
+| /ai1/agent/update-status | PUT | 修改 Agent 状态（启用/停用） | ai1:agent:update | AiAgentUpdateStatusReqVO（id、status，均 @NotNull + @InEnum(CommonStatusEnum)） | Boolean |
+| /ai1/agent/update-public-status | PUT | 上架 / 下架 Agent 市场 | ai1:agent:update | Query：id、publicStatus（均必填） | Boolean |
+| /ai1/agent/page | GET | Agent 分页（租户内全部，控制台列表） | ai1:agent:query | AiAgentPageReqVO | PageResult\<AiAgentRespVO\> |
+| /ai1/agent/admin-simple-list | GET | Agent 精简列表（控制台筛选：同租户全部，含私有、关闭的） | ai1:agent:query | Query：status（可选过滤） | List\<AiAgentRespVO\>（仅 id/name/avatar） |
 
-Agent 与被绑定资源是**反向引用**关系：模型、知识库、SKILL 删除前分别经 `getAgentCountByModelIds`（普通列 IN）、`getAgentCountByKnowledgeBaseIds` / `getAgentCountBySkillIds`（`MyBatisUtils.findInSet` 查逗号分隔字符串列）计数防误删；而 MCP 与 SKILL 文件删除**不做**该防护，删除后 Agent 的 `mcpIds` / `skillIds` 残留悬空编号，会话装配时按 selectByIds 只返回存在的行而静默跳过。
+### 关键业务逻辑（AiAgentServiceImpl）
 
----
+1. **可见性 `isAgentVisible(agent, userId)`**（AiAgentServiceImpl.java L275）：`publicStatus=true`、或归属本人、或（有登录用户且经 `PermissionCommonApi#hasAnyPermissions` 持有 `ai1:agent:update` 权限）三者之一。`get-my` 不可见时返回 null（不抛错）；`validateAgentUsable`（会话链路使用）在停用时抛 AGENT_DISABLE、不可见时抛 AGENT_NOT_ACCESSIBLE。权限判断按传入 userId 而非登录态，兼容会话运行时、归档等无登录上下文场景。
+2. **`get-my` 的系统指令保护**（AiAgentController.java L73）：非归属者且未持有 `ai1:agent:update` 权限时，`systemPrompt` 置 null 后返回（市场分页则对所有记录统一置 null）。
+3. **创建/更新（create-my / update-my）**：`buildAgent` 把 5 个布尔开关（skill/mcp/knowledge/webSearch/memoryEnabled）空值按 false 处理，`category`/`sort` 空值默认 0，预设问题过滤空白项（数量 ≤5、单条 ≤100 由 VO `@Size` + `@AssertTrue` 校验）。创建固定 `userId=登录用户`、`publicStatus=false`、`status=ENABLE`（创建即可用，与旧版「初始关闭」不同）；更新走 `validateAgentEditable`（非归属者抛 AGENT_NOT_ACCESSIBLE）后 `userId` 沿用原值，且 SaveReqVO 不含 status/publicStatus 字段，`updateById` 不会覆盖这两列。
+4. **配置校验 `validateAgentConfig(existing, agent)`**（AiAgentServiceImpl.java L370）：① `AiModelService#validateChatModel(providerId, modelId)` —— 模型存在且启用（否则 MODEL_NOT_EXISTS / MODEL_DISABLE）、归属所选供应商（MODEL_NOT_BELONG_PROVIDER）、类型为 CHAT（MODEL_TYPE_NOT_CHAT）；② `validateAgentResourceList` 逐项校验技能/MCP/知识库绑定 —— 开关开启时必须至少选择一个（AGENT_SKILL_REQUIRED / AGENT_MCP_REQUIRED / AGENT_KNOWLEDGE_REQUIRED）并校验全部绑定「属于创建者或已公开」（不可用抛 AGENT_RESOURCE_NOT_ACCESSIBLE）；开关关闭时保留绑定、只校验本次新增的编号（`CollUtil.subtractToList(ids, oldIds)`）；③ 已公开的 Agent 编辑时，新增绑定只允许「已公开且启用」的资源（`validateAgentPublicResourceList`）；开关由关闭变开启时即使 ID 未变也全量重校验（关闭期间保留的旧绑定可能已不是公开资源）。
+5. **上架校验（update-public-status）**：上架（publicStatus=true）时先按所有者校验开启能力的全部绑定可用，再校验全部绑定均为公开资源；下架无附加校验。
+6. **草稿生成 `generateAgentDraft`**（AiAgentServiceImpl.java L178）：指定 modelId 时校验为启用的对话模型（`validateChatModel(null, modelId)`，不校验供应商归属），否则取系统默认对话模型（`getRequiredDefaultModel(CHAT)`，无可用默认模型抛 MODEL_DEFAULT_NOT_EXISTS）；用固定系统指令（要求只输出 JSON）+ 用户描述组装 Prompt，温度固定 0.7、maxTokens 固定 8192；经 `AiRequestLogAdvisor` 同步调用 ChatModel 并采集用量，业务类型 `AiRequestLogBizTypeEnum.AGENT_DRAFT(4)`；应答按完整 JSON 解析（**不剥离代码块围栏与前后多余文字**），解析失败或缺少 name/systemPrompt 时记录失败日志并抛 AGENT_DRAFT_GENERATE_FAIL；请求日志经线程池异步写入（拒绝时仅后台记 error，不影响返回）。
+7. **查询拼接**：分页/详情统一经 `buildAgentRespVOList` 回填 `providerName`（供应商）与 `modelName`（模型）；`simple-list` 与 `admin-simple-list` 手工挑字段返回（后者 Mapper 仅 select id/name/avatar 三列）。
+8. **删除（delete-my → deleteAgent）**：只删除 Agent 本身，**保留会话、消息与长期记忆**（删除后归档任务检测到 Agent 已删除即放弃写入）。
+9. **分页排序**：`AiAgentMapper#selectPage` 按 `sort` 升序 + `id` 降序；列表类查询同序。
 
-## 关键流程
+### 错误码（enums/ErrorCodeConstants.java）
 
-### 1. 消息发送 → Agent 编排生成（端到端）
-
-```mermaid
-sequenceDiagram
-    participant U as 前端（SSE）
-    participant M as Ai1SessionMessageServiceImpl
-    participant W as Ai1SessionStreamTool（worker / SSE 转发）
-    participant H as harness 组件
-    participant L as 对话模型（ChatClient）
-
-    U->>M: POST /ai1/session/message/send-stream（ai1:session:my）
-    M->>M: validateSessionMy + agentService.validateAgentEnabled
-    Note over M: Agent 未开启抛 AGENT_DISABLE（1_041_007_001）
-    M->>M: 快照锁内 createRoundMessages：首条消息生成标题<br/>插入用户消息（SUCCESS）+ 助手占位（GENERATING）
-    M->>W: submit：XADD 任务流 ai1:session:tasks（maxLen 5000）
-    W-->>U: open：SseEmitter 先下发 stream 事件（data=messageId）
-    W->>W: XREADGROUP 消费 → tryLock 执行锁 → TenantUtils.execute 还原租户
-    W->>W: ① validateAgentExists ② getModelRespBO + isChat 校验
-    W->>W: ③ 历史消息（最近 history.limit=20 条升序装配）
-    W->>W: ④ 系统指令（为空用 defaultSystemPrompt 替换 agentName 占位）
-    W->>H: ⑤ memoryEnabled → Ai1MemoryTool 注入长期记忆（失败降级）
-    W->>H: ⑥ Ai1McpToolFactory / Ai1SkillToolFactory 装配工具
-    W->>H: ⑦ ENABLE 知识库 Ai1RagTool#buildAdvisor（失败降级写思考流）
-    W->>L: ⑧ Ai1LlmChatTool#chat 流式执行
-    L-->>W: reasoningContent / 文本增量
-    W-->>U: appendResult 写结果流 → XREAD 转发 thinking / message / ping
-    W->>W: saveAssistantMessage 回填 + touchSession → done → XACK
-    W-->>U: done 事件，SSE 结束
-```
-
-生成与连接经 Redis Stream 解耦：SSE 转发线程只读结果流 `ai1:session:result:{messageId}`，支持断线续传（`resume-stream` 按 lastEventId 重放）与停止（stop bucket + topic 广播中断 worker）；worker 侧由消费组承担超时认领（PEL 空闲超时接管，按结果流保留部分输出）。详见 [api-session.md](api-session.md)。
-
-### 2. Agent 删除级联与引用计数防护
-
-```mermaid
-flowchart TD
-    A["DELETE /ai1/agent/delete 或 /ai1/agent/delete-list"] --> B["Ai1AgentService#deleteAgentListByIds（@Transactional）"]
-    B --> C["逐个 validateAgentExists"]
-    C -->|AGENT_NOT_EXISTS| C1["抛 1_041_007_000，事务回滚"]
-    C --> D["agentMapper.deleteByIds 逻辑删除 Agent"]
-    D --> E["sessionService.deleteSessionListByAgentIds<br/>级联删除会话与消息"]
-    E --> F["memoryService.deleteMemoryListByAgentIds<br/>删除长期记忆"]
-    F --> G["逐个 skillToolFactory.evict<br/>摘除 SKILL 快照缓存 + 删除本地 agent_{agentId} 沙箱目录"]
-    H["反向引用计数防误删（删除被绑定资源前）"] --> I["模型域：getAgentCountByModelIds（普通列 IN）"]
-    H --> J["知识库域：getAgentCountByKnowledgeBaseIds<br/>MyBatisUtils.findInSet 查逗号分隔字符串列"]
-    H --> K["SKILL 域：getAgentCountBySkillIds（findInSet 查逗号分隔字符串列）"]
-    I --> L["计数 > 0 抛 MODEL_USED_BY_AGENT（1_041_001_003）"]
-    J --> M["计数 > 0 抛 KNOWLEDGE_BASE_USED_BY_AGENT（1_041_002_003）"]
-    K --> N["计数 > 0 抛 SKILL_USED_BY_AGENT（1_041_005_001）"]
-```
+| 错误码 | 常量 | 说明 |
+|-------|------|------|
+| 1_040_019_000 | AGENT_NOT_EXISTS | Agent 不存在 |
+| 1_040_019_001 | AGENT_DISABLE | Agent({}) 已停用 |
+| 1_040_019_002 | AGENT_NOT_ACCESSIBLE | Agent({}) 不可用：不存在或无权使用 |
+| 1_040_019_004 | AGENT_SKILL_REQUIRED | 已开启 Skills，请至少选择一个技能 |
+| 1_040_019_005 | AGENT_MCP_REQUIRED | 已开启 MCP，请至少选择一个 MCP 服务 |
+| 1_040_019_006 | AGENT_KNOWLEDGE_REQUIRED | 已开启知识库，请至少选择一个知识库 |
+| 1_040_019_007 | AGENT_RESOURCE_NOT_ACCESSIBLE | {}({}) 不可用：不存在、已停用或无权使用（技能/MCP/知识库可用性校验） |
+| 1_040_019_009 | AGENT_DRAFT_GENERATE_FAIL | 生成 Agent 草稿失败：{}（模型调用失败或应答无法解析） |
+| 1_040_001_000 / 1_040_001_001 | MODEL_NOT_EXISTS / MODEL_DISABLE | 模型不存在 / 模型({}) 已禁用（对话模型校验） |
+| 1_040_001_002 | MODEL_DEFAULT_NOT_EXISTS | 找不到默认模型（草稿生成未指定 modelId 且无可用默认对话模型） |
+| 1_040_001_010 | MODEL_NOT_BELONG_PROVIDER | 模型不属于所选供应商 |
+| 1_040_001_011 | MODEL_TYPE_NOT_CHAT | 所选模型不是对话模型 |
 
 ---
 
-## 附：本域错误码汇总（Ai1ErrorCodeConstants，1-041 段）
+## 2. 长期记忆 (AiAgentMemoryController)
 
-| 错误码 | 说明 | 触发点 |
-|-------|------|--------|
-| 1_041_007_000 | Agent 不存在 | `validateAgentExists`（更新 / 删除 / 状态修改 / 生成前重新校验） |
-| 1_041_007_001 | Agent({}) 已关闭 | `validateAgentEnabled`（会话发送消息前） |
-| 1_041_001_005（共用） | 所选模型不是对话模型 | `validateChatModel`（create / update） |
-| 1_041_000_000 / 1_041_000_001（共用） | 供应商不存在 / 供应商({}) 已禁用 | `getModelRespBO`（validateChatModel 内） |
-| 1_041_001_000 / 1_041_001_001 / 1_041_001_004（共用） | 模型不存在 / 已禁用 / 不属于该供应商 | 同上 |
-| 1_041_001_003（反向防护） | 模型已被 Agent 使用，禁止删除 | 模型删除前 `getAgentCountByModelIds` |
-| 1_041_002_003（反向防护） | 知识库已被 Agent 使用，禁止删除 | 知识库删除前 `getAgentCountByKnowledgeBaseIds`（FIND_IN_SET 查逗号分隔字符串列） |
-| 1_041_005_001（反向防护） | SKILL 已被 Agent 使用，禁止删除 | SKILL 删除前 `getAgentCountBySkillIds`（FIND_IN_SET 查逗号分隔字符串列） |
-| 1_041_008_000 / 1_041_009_000 / 1_041_010_000（共用） | 会话 / 会话消息 / 长期记忆不存在 | 编排链路（会话校验、断线续传、记忆归档） |
+记忆没有手工创建入口（除用户主动编辑外）：每个「用户 × Agent」一条未删除记忆，由 `AiMemoryArchiveJob` 按租户调用 `AiAgentMemoryServiceImpl#archiveMemory` 基于水位线 `lastMessageId` 之后的已完成（SUCCESS）消息增量生成；人工修改正文不推进水位线，归档写入前比对「编号 + 原水位线 + 原正文」检测到人工变更即放弃本次结果；删除为逻辑删除，之后由归档根据历史对话重新生成。
 
-## 相关文档
+| 接口路径 | HTTP方法 | 说明 | 权限标识 | 请求参数 | 响应 |
+|---------|---------|------|---------|---------|------|
+| /ai1/agent/memory/get-my | GET | 获得【我的】长期记忆（Agent 须启用且可见；不存在返回 null） | 已认证 | Query：agentId（必填） | AiAgentMemoryRespVO |
+| /ai1/agent/memory/update-my | PUT | 修改【我的】长期记忆（Agent 须开启长期记忆；不存在则插入） | 已认证 | AiAgentMemoryUpdateMyReqVO（agentId、content 均必填） | Boolean |
+| /ai1/agent/memory/clear-my | DELETE | 清空【我的】长期记忆（已有对话不会再被归档） | 已认证 | Query：agentId（必填） | Boolean |
+| /ai1/agent/memory/update | PUT | 更新长期记忆（仅改正文，不提供水位线修改入口） | ai1:memory:update | AiAgentMemoryUpdateReqVO（id、content 均必填） | Boolean |
+| /ai1/agent/memory/delete | DELETE | 删除长期记忆（逻辑删除，之后根据历史对话重新生成） | ai1:memory:delete | Query：id（必填） | Boolean |
+| /ai1/agent/memory/delete-list | DELETE | 批量删除长期记忆 | ai1:memory:delete | Query：ids（编号列表，必填） | Boolean |
+| /ai1/agent/memory/get | GET | 获得长期记忆（拼接 agentName / userNickname） | ai1:memory:query | Query：id（必填） | AiAgentMemoryRespVO |
+| /ai1/agent/memory/page | GET | 获得长期记忆分页（条件：agentId、userId） | ai1:memory:query | AiAgentMemoryPageReqVO | PageResult\<AiAgentMemoryRespVO\> |
 
-- [README.md](README.md) — ai1 模块文档索引
-- [api-model.md](api-model.md) — 供应商与模型（providerId / modelId 的来源与删除防护）
-- [api-knowledge.md](api-knowledge.md) — 知识库与文档（knowledgeBaseIds 的来源）
-- [api-mcp.md](api-mcp.md) — MCP 工具（mcpIds 的来源与工具桥接）
-- [api-skill.md](api-skill.md) — SKILL 与文件（skillIds 的来源与沙箱物化）
-- [api-session.md](api-session.md) — 会话与消息（编排链路的消费方：发送 / 续传 / 停止）
-- [api-memory.md](api-memory.md) — 长期记忆（memoryEnabled 与归档 Job）
-- [data-model.md](data-model.md) — `ai1_agent` 表结构与 ER 关系
-- [code-patterns.md](code-patterns.md) — harness 编排、配置指纹缓存、引用计数等代码模式
-- [pitfalls.md](pitfalls.md) — javax/jakarta 混用、缓存 evict 只作用本节点等踩坑点
+### 关键业务逻辑（AiAgentMemoryServiceImpl）
+
+1. **正文长度校验 `validateContentLength`**（AiAgentMemoryServiceImpl.java L193）：去除首尾空白后不得超过 `yudao.ai1.memory.max-length`（默认 2000 字符，`YudaoAiProperties.Memory.DEFAULT_MAX_LENGTH`），**超长直接拒绝（MEMORY_CONTENT_TOO_LONG），不静默截断**；返回 trim 后正文。注意 update-my / update 的 VO `@Size(max=2000)` 只校验原始长度，Service 再按 trim 后长度二次校验，两处上限同一配置。
+2. **「我的」编辑（update-my）**：① `validateMemoryAgent` —— `validateAgentUsable`（启用 + 可见）且 `memoryEnabled=true`，否则抛 MEMORY_DISABLED；② 不存在则插入 `lastMessageId=0` 的新记录，存在则只更新正文；水位线均不变，之后的归档写入前检测到正文变化会放弃本次生成结果，保证人工修改不被覆盖。
+3. **「我的」清空（clear-my）**：水位线只推进到该用户在该 Agent 下**当时最新的已完成（SUCCESS）消息编号**（不含生成中、失败的消息，避免生成中的回复完成后被跳过）；记录不存在则插入 `content=""` 的新记录，存在则经 `AiAgentMemoryMapper#updateContentAndLastMessageIdMax` 在同一条 SQL 内用 `CASE WHEN` **保证水位线只增不减**（归档已推进到更后时保留归档的水位线），正文置空。
+4. **管理端更新（update）**：校验存在 + 正文长度，仅更新 `content`；水位线不变，归档写入前 CAS 校验到正文变化时放弃，人工修改不被归档覆盖。
+5. **删除（delete / delete-list）**：逐个校验存在后 `deleteByIds` 逻辑删除；进行中的归档写入会因记录已删除而放弃，之后由下次归档基于历史消息重新生成。
+6. **归档机制（`archiveMemory`，供 Job 调用，无 HTTP 入口）**：遍历「启用且开启记忆」的 Agent（`AiAgentMapper#selectListByStatusAndMemoryEnabled`）× 其下每个用户；先收尾水位线之后超时的孤儿生成（`AiSessionStreamRuntime#failStaleMessage`），再取「水位线 → 第一条 GENERATING 消息」之间的安全前缀（最多 `ARCHIVE_BATCH_SIZE=100` 条）交给 `AiMemoryTool#generate`（「历史记忆 + 新消息」经模型生成）；写入时首次归档校验 Agent 未删除且无重复记录，再次归档以「编号 + 原水位线 + 原正文」为条件更新（`updateContentAndLastMessageIdIfUnchanged`，正文为空时用 IS NULL），影响行数为 0 即放弃。校验与写入之间不加锁：并发下极少数重复插入靠读取时取一条兜底。
+7. **响应拼接**：`buildMemoryRespVOList` 回填 `agentName`（Agent）与 `userNickname`（system 模块 AdminUserApi）；分页按 id 降序。
+
+### 错误码
+
+| 错误码 | 常量 | 说明 |
+|-------|------|------|
+| 1_040_022_000 | MEMORY_NOT_EXISTS | 长期记忆不存在 |
+| 1_040_022_001 | MEMORY_DISABLED | 当前 Agent 未开启长期记忆 |
+| 1_040_022_004 | MEMORY_CONTENT_TOO_LONG | 记忆正文不能超过 {} 个字符，当前 {} 个字符 |
+| 1_040_019_001 / 1_040_019_002 | AGENT_DISABLE / AGENT_NOT_ACCESSIBLE | get-my / update-my / clear-my 复用 Agent 可用性校验 |

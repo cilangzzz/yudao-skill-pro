@@ -266,10 +266,10 @@ public interface FileClient {
 }
 ```
 
-### ai · ChatModel 接口（Spring AI 提供）
+### ai1 · ChatModel 接口（Spring AI 提供）
 
 - **目的**：在 10 余个大模型间按配置切换；豆包是「组合复用」的典型实现（委托给 OpenAI 兼容协议的 openAiChatModel）
-- **代码路径**：`yudao-module-ai/src/main/java/cn/iocoder/yudao/module/ai/framework/ai/core/model/doubao/DouBaoChatModel.java`
+- **代码路径**：`yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/framework/ai/core/model/doubao/DouBaoChatModel.java`
 - **策略**：
   - DouBaoChatModel、ZhiPuChatModel、YiYanChatModel、HunYuanChatModel、XingHuoChatModel、GeminiChatModel 等 10 余个
 

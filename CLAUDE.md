@@ -30,13 +30,13 @@
 
 ## 模块功能文档（docs/）
 
-20 个模块的详细功能文档（核心 15 个 + 补充 5 个：fms/oa/hrm/pms/ai1），由 `author-build-project-docs` 工作流生成。
+19 个模块的详细功能文档（核心 14 个 + 补充 5 个：fms/oa/hrm/pms/ai1），由 `author-build-project-docs` 工作流生成。
 
 > 总索引: [docs/README.md](docs/README.md) — 含模块依赖关系、数据模型统计
 
 ### 通用结构
 
-每个模块目录下包含以下文档（api-{domain}.md 按业务域拆分，数量因模块而异；code-patterns.md 仅 16 个模块有，fms/oa/hrm/pms 暂缺；pitfalls.md 与 data-model.md 全部 20 个模块均已具备）：
+每个模块目录下包含以下文档（api-{domain}.md 按业务域拆分，数量因模块而异；code-patterns.md 仅 15 个模块有，fms/oa/hrm/pms 暂缺；pitfalls.md 与 data-model.md 全部 19 个模块均已具备）：
 
 | 文件 | 说明 |
 |-----|------|
@@ -51,17 +51,16 @@
 | 模块 | 文档路径 | 核心功能 |
 |-----|---------|---------|
 | system | [docs/modules/system/](docs/modules/system/README.md) | 用户、角色、权限、部门、租户 |
-| infra | [docs/modules/infra/](docs/modules/infra/README.md) | 文件、配置、定时任务、日志、代码生成 |
+| infra | [docs/modules/infra/](docs/modules/infra/README.md) | 文件、配置、定时任务、日志、代码生成、SSE 推送 |
 | pay | [docs/modules/pay/](docs/modules/pay/README.md) | 订单、退款、钱包、转账、渠道、通知、APP 端支付 |
 | member | [docs/modules/member/](docs/modules/member/README.md) | 用户、等级、积分、签到、地址、标签、APP 端接口 |
 | mall | [docs/modules/mall/](docs/modules/mall/README.md) | 商品(SPU/SKU)、订单、促销、客服、装修、统计 |
 | crm | [docs/modules/crm/](docs/modules/crm/README.md) | 客户、线索、商机、合同、回款、统计 |
-| erp | [docs/modules/erp/](docs/modules/erp/README.md) | 采购、销售、库存、财务、产品 |
-| bpm | [docs/modules/bpm/](docs/modules/bpm/README.md) | 模型、流程定义、实例、任务、表单、HTTP 请求配置 |
-| ai | [docs/modules/ai/](docs/modules/ai/README.md) | 对话、图像、模型、知识库、音乐、写作、请求日志、思考档位、Token 用量统计 |
-| iot | [docs/modules/iot/](docs/modules/iot/README.md) | 设备、产品、物模型、规则、OTA、告警、设备影子、产品脚本调试、IoTDB 时序存储、Modbus 接入 |
+| erp | [docs/modules/erp/](docs/modules/erp/README.md) | 采购、销售、库存、财务、产品、Excel 批量导入 |
+| bpm | [docs/modules/bpm/](docs/modules/bpm/README.md) | 模型、流程定义、实例、任务、表单、HTTP 请求配置、读写分离服务架构 |
+| iot | [docs/modules/iot/](docs/modules/iot/README.md) | 设备、产品、物模型、规则、OTA、告警、设备影子、产品脚本调试、IoTDB 时序存储、Modbus 接入、OPC UA 双端接入 |
 | mp | [docs/modules/mp/](docs/modules/mp/README.md) | 账号、用户、消息、素材、菜单、自动回复 |
-| report | [docs/modules/report/](docs/modules/report/README.md) | GoView 项目、数据查询、积木报表、UReport2 中国式报表 |
+| report | [docs/modules/report/](docs/modules/report/README.md) | GoView 项目、数据查询、积木报表、UReport2 中国式报表、AJ-Report 大屏/Excel 报表 |
 | im | [docs/modules/im/](docs/modules/im/README.md) | 单聊、群聊、消息收发、撤回、已读、RTC 通话、表情、频道 |
 | mes | [docs/modules/mes/](docs/modules/mes/README.md) | 主数据、排班、设备、工装、生产、质检、仓库 |
 | wms | [docs/modules/wms/](docs/modules/wms/README.md) | 仓库、物料、库存、入库、出库、调拨、盘点 |
@@ -69,7 +68,7 @@
 | **oa**（补充） | [docs/modules/oa/](docs/modules/oa/README.md) | 个人/企业协同、行政管理与人事财务审批 |
 | **hrm**（补充） | [docs/modules/hrm/](docs/modules/hrm/README.md) | 员工档案、招聘、考勤、薪资、社保、绩效 |
 | **pms**（补充） | [docs/modules/pms/](docs/modules/pms/README.md) | 项目/迭代/工作项、看板、工时与团队知识库 |
-| **ai1**（补充） | [docs/modules/ai1/](docs/modules/ai1/README.md) | Agent 编排、多供应商模型、流式会话、知识库 RAG、MCP、SKILL、长期记忆 |
+| **ai1**（补充） | [docs/modules/ai1/](docs/modules/ai1/README.md) | Agent 编排、多供应商模型、流式会话、知识库 RAG、MCP、SKILL、工作流、长期记忆、用量统计、短剧创作、多模态生成、语音（ASR/OCR/TTS） |
 
 ---
 

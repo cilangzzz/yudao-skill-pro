@@ -18,7 +18,7 @@
 | DB 与调度器双写 | 定时任务同时维护 `infra_job` 表与 Quartz Scheduler，提供 `sync` 接口全量对齐两者 |
 | 日志双轨 + 自动清理 | API 访问日志与错误日志分离，通过 `traceId` 串联排错；内置 `AccessLogCleanJob`、`ErrorLogCleanJob`、`JobLogCleanJob` 定期清理，清理 SQL 由 `SqlDialectUtils` 按当前数据源方言动态生成（MySQL/PostgreSQL/Oracle/SQL Server） |
 | 多库方言适配 | 代码生成按数据源 URL 解析 `DbType`，菜单 SQL 模板输出对应方言（MySQL/OceanBase、Oracle/达梦 DM/神通 OSCAR、PostgreSQL/人大金仓、SQL Server）；表结构解析对神通的 TEXT 字段按 String 处理 |
-| 能力单向输出 | 对外仅通过 `api` 包（`FileApi`/`ConfigApi`/`WebSocketSenderApi`）暴露能力，自身不反向依赖任何业务模块 |
+| 能力单向输出 | 对外仅通过 `api` 包（`FileApi`/`ConfigApi`/`WebSocketSenderApi`/`SseSenderApi`）暴露能力，自身不反向依赖任何业务模块 |
 
 ## 核心功能点
 
@@ -28,7 +28,8 @@
 | 参数配置 | 系统参数的键值管理，支持系统内置/自定义类型、可见性控制、按 key 查询 | ConfigDO |
 | 数据源配置 | 多数据源连接配置（密码加密存储），供代码生成器读取任意库的表结构 | DataSourceConfigDO |
 | 代码生成示例 | 生成器的标准产物示例：单表（demo01）、树表（demo02）、主子表（demo03 的 normal/inner/erp 三种关联方式） | Demo01ContactDO、Demo02CategoryDO、Demo03StudentDO 等 |
-| 文件服务 | 文件上传/下载/预签名上传，存储配置管理（DB/本地/FTP/SFTP/S3，S3 兼容 MinIO、RustFS 等），类型白名单含 `.bin` 二进制固件通道，文件内容可落库 | FileDO、FileConfigDO、FileContentDO |
+| 文件服务 | 文件上传（流式边读边写）/下载（流式输出）/预签名上传，存储配置管理（DB/本地/FTP/SFTP/S3，S3 兼容 MinIO、RustFS 等），类型白名单含 `.bin` 二进制固件通道，文件内容可落库 | FileDO、FileConfigDO、FileContentDO |
+| SSE 推送 | SSE 配置查询（供前端建立 SSE 连接）与演示消息发送；对外封装 `SseSenderApi`，连接建立/关闭由 framework sse 包提供（`yudao.sse.enable` 默认关闭） | 无（直连 framework SseMessageSender） |
 | 定时任务 | Quartz 任务管理（创建/启停/触发/同步）、执行日志查询与导出 | JobDO、JobLogDO |
 | API 日志 | API 访问日志与错误日志的查询、错误处理状态流转、Excel 导出 | ApiAccessLogDO、ApiErrorLogDO |
 | Redis 监控 | 读取 Redis INFO 统计与命令统计，返回监控视图数据 | 无（直连 RedisTemplate） |
@@ -107,6 +108,17 @@
 | /app-api/infra/file/create | POST | 创建文件记录（配合预签名接口） | 已认证 |
 
 > App 端与 Admin 端共用 `FileService`，上传/直传/登记的逻辑与校验完全一致，差异仅在请求前缀与调用入口（[api-file.md](api-file.md) 第 3 节）。
+
+### SSE 推送 (SseController)
+
+前缀：`/infra/sse`
+
+| 接口路径 | HTTP方法 | 说明 | 权限标识 |
+|----------|----------|------|----------|
+| /infra/sse/get-config | GET | 获得 SSE 配置（SSE 页面建立连接用） | 已认证 |
+| /infra/sse/send-demo | POST | 发送 SSE 演示消息（SSE 未开启时返回 501） | infra:sse:send |
+
+> SSE 连接的建立/关闭接口（/infra/sse/connect、/infra/sse/close）由 `yudao-spring-boot-starter-websocket` 的 framework sse 包提供，属框架能力；详见 [api-sse.md](api-sse.md) 第 5 节。
 
 ### 文件配置 (FileConfigController)
 
@@ -302,15 +314,16 @@
   - 业务模块: 无（不依赖任何其他业务模块）
 
 - **下游**（依赖本模块）:
-  - pom 依赖 `yudao-module-infra`: `yudao-module-system`、`yudao-module-member`、`yudao-module-mall/yudao-module-promotion`、`yudao-module-crm`、`yudao-module-mp`、`yudao-module-im`、`yudao-module-ai`、`yudao-module-ai1-springai`、`yudao-module-oa`、`yudao-module-pms`、`yudao-module-fms`、`yudao-server`
+  - pom 依赖 `yudao-module-infra`: `yudao-module-system`、`yudao-module-member`、`yudao-module-mall/yudao-module-promotion`、`yudao-module-crm`、`yudao-module-mp`、`yudao-module-im`、`yudao-module-ai1-springai`、`yudao-module-oa`、`yudao-module-pms`、`yudao-module-fms`、`yudao-server`
 
 ## 对外暴露的 API
 
 | API接口 | 方法 | 消费方 |
 |---------|------|--------|
-| `api/file/FileApi` | createFile（byte[]/名称/目录/类型）、presignGetUrl | system、ai、mp、oa、pms、fms |
+| `api/file/FileApi` | createFile（byte[]/名称/目录/类型）、presignGetUrl、presignGetUrlList（批量预签名读取地址）、presignGetUrlQuietly（不支持预签名的存储静默返回原地址） | system、ai1、mp、oa、pms、fms、report |
 | `api/config/ConfigApi` | getConfigValueByKey | system |
-| `api/websocket/WebSocketSenderApi` | send / sendObject（向用户、用户类型、Session 推送 WebSocket 消息） | system、im、mall/promotion |
+| `api/websocket/WebSocketSenderApi` | send / sendObject（向用户、用户类型、Session 推送 WebSocket 消息；WebSocket 关闭时静默 no-op） | system、im、mall/promotion |
+| `api/sse/SseSenderApi` | send / sendObject（向用户、用户类型、SSE 连接推送 SSE 消息，messageType 为 event 名；SSE 关闭时静默 no-op） | system |
 | `ApiAccessLogCommonApi` / `ApiErrorLogCommonApi`（framework common-biz 接口，本模块实现于 `api/logger/`） | createApiAccessLog / createApiErrorLog | apilog 框架组件（API 日志自动记录链路） |
 
 ## 详细文档
@@ -323,6 +336,7 @@
 - [api-job.md](api-job.md) - 定时任务
 - [api-logger.md](api-logger.md) - API 日志
 - [api-redis.md](api-redis.md) - Redis 监控
+- [api-sse.md](api-sse.md) - SSE 推送
 - [code-patterns.md](code-patterns.md) - 代码模式与扩展指南
 - [data-model.md](data-model.md) - 数据模型详情
 - [pitfalls.md](pitfalls.md) - 注意事项与已知坑点

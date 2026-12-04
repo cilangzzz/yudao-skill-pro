@@ -64,10 +64,14 @@ public class MemberPointRecordServiceImpl implements MemberPointRecordService {
         if (point == 0) {
             return;
         }
-        // 1. 校验用户积分余额（Java 预检，不足时仅记日志后跳过；用户不存在会 NPE）
+        // 1. 校验用户积分余额（Java 预检：下单抵扣 ORDER_USE 不足时抛异常回滚订单事务；
+        //    其余业务类型不足时仅记日志后跳过；用户不存在会 NPE）
         MemberUserDO user = memberUserService.getUser(userId);
         int totalPoint = ObjectUtil.defaultIfNull(user.getPoint(), 0) + point;
         if (totalPoint < 0) {
+            if (bizType == MemberPointBizTypeEnum.ORDER_USE) {
+                throw exception(USER_POINT_NOT_ENOUGH);
+            }
             log.error("[createPointRecord][userId({}) point({}) ... {}]", userId, point, USER_POINT_NOT_ENOUGH);
             return;
         }

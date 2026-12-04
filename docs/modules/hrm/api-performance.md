@@ -50,7 +50,8 @@
 | illustrate | String | 否 | @Size(max=200) | 指标说明 |
 | standard | String | 是 | @NotBlank、@Size(max=200) | 评分标准 |
 | weight | BigDecimal | 是 | @NotNull、@DecimalMin(0)、@DecimalMax(100) | 指标权重 |
-| scoreType | Integer | 是 | @NotNull、@InEnum(HrmPerformanceQuotaScoreTypeEnum) | 评分类型 |
+| scoreType | Integer | 是 | @NotNull、@InEnum(HrmPerformanceQuotaScoreTypeEnum) | 评分类型（1 直接输入 / 2 完成率） |
+| targetValue | String | 否 | @Size(max=200) | 默认目标值（完成率指标必须是大于 0 的数字；员工填写阶段可覆盖，系统制定时直接作为考核目标） |
 
 类级 @AssertTrue 校验：维度名称不能重复、指标名称（跨维度）不能重复、维度权重总和必须等于 100%、不可编辑维度的指标权重总和必须等于 100%、可编辑维度的指标权重总和不能大于 100%。
 
@@ -176,7 +177,7 @@
 | updateTime | LocalDateTime | 更新时间 |
 
 **Dimension**: name（维度名称）、quotaType（指标类型）、weight（维度权重）、remark（备注）、allowEdit（是否允许员工编辑）、quotas（考核指标列表）
-**Quota**: name（指标名称）、illustrate（指标说明）、standard（评分标准）、weight（指标权重）、scoreType（评分类型）
+**Quota**: name（指标名称）、illustrate（指标说明）、standard（评分标准）、weight（指标权重）、scoreType（评分类型：1 直接输入 / 2 完成率）、targetValue（默认目标值）
 
 **业务逻辑**:
 1. 按编号查询考核模板
@@ -490,9 +491,10 @@ Level 内 @AssertTrue 校验：最低分数不能大于最高分数。
 2. 校验考核模板、结果模板存在且为启用状态
 3. 校验计划引用数据：考评范围中的员工与部门、评分/目标确认/结果审核/申诉节点中的指定处理员工必须存在
 4. 校验考核模板分数上限不能为空且不大于 100（否则抛出 `1_050_600_007`）
-5. 创建计划：从模板快照考核配置与结果配置，状态置为未开始、阶段置为未开始；未开启同步薪资时清空计薪月份
-6. 按考评范围解析参评员工（员工/部门范围与聘用形式范围取交集，再排除排除员工），为每个员工创建绩效考核记录
-7. 记录操作日志（LogRecord）
+5. 校验完成率指标默认目标值：指标设置类型为系统制定，或维度不允许员工编辑（模板 JSON 中历史维度未设置 allowEdit 时按不可编辑处理）时，员工无法填写目标值，模板中完成率指标的默认目标值必须是大于 0 的数字（否则抛 `1_050_600_029`）
+6. 创建计划：从模板快照考核配置与结果配置，状态置为未开始、阶段置为未开始；未开启同步薪资时清空计薪月份
+7. 按考评范围解析参评员工（员工/部门范围与聘用形式范围取交集，再排除排除员工），为每个员工创建绩效考核记录
+8. 记录操作日志（LogRecord）
 
 **错误码**:
 
@@ -503,6 +505,7 @@ Level 内 @AssertTrue 校验：最低分数不能大于最高分数。
 | 1_050_600_000 | 绩效考核模板不存在 |
 | 1_050_600_002 | 绩效结果模板不存在 |
 | 1_050_600_007 | 绩效数据不合法 |
+| 1_050_600_029 | 完成率指标【{}】的目标值必须是大于 0 的数字 |
 
 ### 3.2 更新绩效计划
 
@@ -517,7 +520,7 @@ Level 内 @AssertTrue 校验：最低分数不能大于最高分数。
 **业务逻辑**:
 1. 行锁（selectOneForUpdate）查询旧计划并校验可编辑：计划不存在抛 `1_050_600_004`，状态不是草稿/未开始抛 `1_050_600_014`
 2. 校验计划名称唯一；考核模板/结果模板未变更时校验存在即可，发生变更时要求为启用状态
-3. 校验计划引用数据与考核模板分数上限
+3. 校验计划引用数据、考核模板分数上限与完成率指标默认目标值（规则同 3.1 第 5 步，否则抛 `1_050_600_029`）
 4. 更新计划：快照最新模板配置，保留原状态/阶段/操作类型；排除员工范围不由表单提交，需从原计划合并到本次更新数据
 5. 按最新考评范围解析参评员工，同步员工绩效考核（删除不再参与的考核、新增新参与员工的考核）
 6. 记录操作日志（LogRecord）
@@ -532,6 +535,7 @@ Level 内 @AssertTrue 校验：最低分数不能大于最高分数。
 | 1_050_600_000 | 绩效考核模板不存在 |
 | 1_050_600_002 | 绩效结果模板不存在 |
 | 1_050_600_007 | 绩效数据不合法 |
+| 1_050_600_029 | 完成率指标【{}】的目标值必须是大于 0 的数字 |
 
 ### 3.3 删除绩效计划
 
@@ -696,7 +700,7 @@ Level 内 @AssertTrue 校验：最低分数不能大于最高分数。
 **业务逻辑**:
 1. 校验计划存在
 2. 校验全部员工考核可以开启评分：计划进行中、存在员工考核且全部考核处于执行中阶段，否则抛出 `1_050_600_018`
-3. 初始化每个考核的指标与流程阶段，激活首个评分阶段（不存在可激活的评分阶段时抛 `1_050_600_012`），更新考核的阶段状态并通知评分人
+3. 初始化每个考核的指标与流程阶段（指标从模板快照，包含默认目标值 targetValue），激活首个评分阶段（不存在可激活的评分阶段时抛 `1_050_600_012`），更新考核的阶段状态并通知评分人
 4. 更新计划阶段为首个评分阶段并记录操作日志（LogRecord）
 
 **错误码**:
@@ -1001,7 +1005,7 @@ Level 内 @AssertTrue 校验：最低分数不能大于最高分数。
 
 **DimensionRespVO**: id、assessmentId、name（维度名称）、quotaType（指标类型）、weight（维度权重）、remark（备注）、allowEdit（是否允许编辑）、sort（排序）
 **QuotaRespVO**: id、assessmentId、dimensionId、dimensionName（维度名称）、dimensionWeight（维度权重）、allowEdit、preset（预设值）、name（指标名称）、description（指标说明）、standard（标准值）、weight（指标权重）、scoreType（分数类型）、targetValue（目标值）、actualValue（实际值）、selfScore（自评分数）、reviewerScore（评分人得分）、finalScore（最终得分）、comment（说明）、sort（排序）
-**StageRespVO**: id、assessmentId、type（阶段类型）、handlerEmployeeId（处理员工编号）、handlerName（处理人姓名）、name（阶段名称）、raterType（评分人类型）、weight（权重）、scoringType（评分类型）、visibleContent（可见内容）、requiredSetting（是否必填）、rejectAuthority（驳回权限）、sort（排序）、status（阶段状态）、score（得分）、resultLevel（结果等级）、comment（说明）、rejectReason（驳回原因）、submitTime（提交时间）、deadlineTime（截止时间）、canHandle（是否可处理）、canScore（是否可评分）、quotaScoreList（指标评分列表）
+**StageRespVO**: id、assessmentId、type（阶段类型）、handlerEmployeeId（处理员工编号）、handlerName（处理人姓名）、name（阶段名称）、raterType（评分人类型）、weight（权重）、scoringType（评分类型）、visibleContent（可见内容）、requiredSetting（是否必填）、rejectAuthority（驳回权限）、sort（排序）、status（阶段状态）、score（得分）、resultLevel（结果等级）、comment（说明）、rejectReason（驳回原因）、submitTime（提交时间）、deadlineTime（截止时间）、canHandle（是否可处理）、canScore（是否可评分）、actualValueEditable（是否可录入完成率指标实际值；仅首个评分阶段待处理且其余评分阶段均未处理时为 true）、quotaScoreList（指标评分列表）
 **QuotaScoreRespVO**: id、assessmentStageId（员工评分阶段编号）、assessmentQuotaId（员工绩效指标编号）、score（得分）、comment（说明）
 
 **业务逻辑**:
@@ -1271,3 +1275,5 @@ Level 内 @AssertTrue 校验：最低分数不能大于最高分数。
 | 1_050_600_026 | 绩效必办节点处理人【{}】未绑定后台账号 |
 | 1_050_600_027 | 当前用户不是该绩效阶段的处理人 |
 | 1_050_600_028 | 绩效总分未匹配到结果等级，请检查绩效结果模板 |
+| 1_050_600_029 | 完成率指标【{}】的目标值必须是大于 0 的数字 |
+| 1_050_600_030 | 完成率指标【{}】的实际值必须是不小于 0 的数字 |

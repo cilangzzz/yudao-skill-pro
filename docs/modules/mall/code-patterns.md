@@ -159,6 +159,25 @@ return selectFirstOne(new LambdaQueryWrapper<XxxDO>()
 
 约定：limit 为负数时直接抛 `IllegalArgumentException`（防负数被分页插件视为不分页而查全表），为 0 时直接返回空列表；`selectListLimitN` 保留 wrapper 的排序与 `select` 投影，但不再允许通过 `last` 追加行数限制。mall 中 `BargainActivityMapper`、`BargainRecordMapper`、`CombinationRecordMapper`、`CouponTemplateMapper`、`KeFuMessageMapper` 均已按此迁移，并为砍价相关查询补齐确定性 `ORDER BY id`。
 
+#### 数值字段增减：使用 setIncrBy，禁止 setSql 字符串拼接
+
+对某列做自增/自减（库存、佣金、余额等）时，不要用 `setSql(" price = price + " + delta)` 手工拼 SQL（字符串拼接易错且难以维护），统一使用 `LambdaUpdateWrapper.setIncrBy(SFunction, delta)`；负数直接传负值，正负语义由方法保证：
+
+```java
+// 自增
+new LambdaUpdateWrapper<BrokerageUserDO>()
+        .setIncrBy(BrokerageUserDO::getBrokeragePrice, incrCount)
+        .eq(BrokerageUserDO::getId, id);
+
+// 自减（负数）+ CAS 条件：数量充足才扣减，避免并发扣成负数
+new LambdaUpdateWrapper<BrokerageUserDO>()
+        .setIncrBy(BrokerageUserDO::getBrokeragePrice, incrCount)   // incrCount < 0
+        .eq(BrokerageUserDO::getId, id)
+        .ge(BrokerageUserDO::getBrokeragePrice, -(long) incrCount); // 用 long 取反防溢出
+```
+
+mall 中 `BrokerageUserMapper` 的 `updatePriceIncr / updatePriceDecr / updateFrozenPriceIncr / updateFrozenPriceDecr / updateFrozenPriceDecrAndPriceIncr` 已全部迁移为 `setIncrBy`；其中提现扣减链路新增 `updatePriceDecrIfEnough`（佣金不足时更新行数为 0，Service 层据此抛 `BROKERAGE_WITHDRAW_USER_BALANCE_NOT_ENOUGH`），见 pitfalls.md 10.1。同类的 CAS 条件扣减写法可参照 `updateFrozenPriceDecrAndPriceIncr`（冻结佣金转可用）。
+
 #### 统计 XML 的方言与字面量
 
 - 日期分组用 `${@cn.iocoder.yudao.framework.mybatis.core.util.SqlDialectUtils@castDate('create_time')}`（`LocalDate` 消费者）、`castDateText(...)`（字符串消费者）、`formatYearDashMonth(...)`（`yyyy-MM` 月份标签）；配合 `resultMap` 显式映射 `statDate → date`，不要直接写 `CAST(... AS DATE)` 或 `CONCAT(EXTRACT(...))`。

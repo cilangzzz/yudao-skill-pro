@@ -76,7 +76,7 @@ BaseDO（cn.iocoder.yudao.framework.mybatis.core.dataobject）
 | feeRate | Double | fee_rate | 渠道费率，单位：百分比 |
 | remark | String | remark | 备注 |
 | appId | Long | app_id | 应用编号，关联 PayAppDO#id |
-| config | PayClientConfig | config | 支付渠道配置（密钥/证书/商户号），JSON 存储于 varchar(10240)，通过 PayClientConfigTypeHandler 序列化（autoResultMap = true），兼容老版本 @class 包路径反序列化为 AlipayPayClientConfig / WxPayClientConfig / NonePayClientConfig |
+| config | PayClientConfig | config | 支付渠道配置（密钥/证书/商户号），JSON 存储于 varchar(10240)，通过 PayClientConfigTypeHandler 序列化（autoResultMap = true）；Jackson 多态采用 @JsonTypeInfo(Id.NAME, property="@class") + @JsonSubTypes 白名单（类型名仍为完整类名，兼容老版本 @class 包路径数据），仅允许 AlipayPayClientConfig / WxPayClientConfig / NonePayClientConfig 三种，新增配置类需同步注册 |
 
 **继承**: TenantBaseDO（多租户，含 tenant_id 列）
 **索引**: 主键 id。按 app_id 查询渠道列表（PayChannelMapper.selectListByAppId），即应用-渠道一对多的查询路径。

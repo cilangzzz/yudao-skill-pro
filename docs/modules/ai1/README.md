@@ -1,268 +1,125 @@
-# AI Agent 模块 (ai1)
+# AI Agent 平台模块 (ai1)
 
-> 参考 XXL-AI 优化重写的 AI Agent 能力模块，与旧 ai 模块（yudao-module-ai）定位互补：不再按平台枚举硬编码多家 SDK，而是基于 Spring AI 以 OpenAI 兼容协议统一接入 DeepSeek、GLM、Ollama(/v1) 等任意供应商模型。提供 Agent 编排（对话模型 + 系统指令 + 知识库 + MCP + SKILL 多选绑定）、SSE 流式对话（思考过程 + 回复双流）、知识库 RAG、MCP 工具、SKILL 技能、长期记忆等能力，生成链路基于 Redis Stream 消费组实现集群部署、断线续传与 worker 独立扩容。
+> 本仓库当前的 AI 能力平台模块：基于 Spring AI 实现的「Agent 编排 + AI 创作」一体化平台（artifactId `yudao-module-ai1-springai`）。**背景**：旧 `yudao-module-ai` 模块已从代码库移除（其旧文档 `docs/modules/ai/` 已随之删除），其能力（对话、绘画、音乐、写作、思维导图、知识库、工作流等）整体并入 ai1 并大幅重构——不再按平台枚举硬编码多家 SDK，而是以「模型供应商 + 模型」两层配置 + Spring AI 统一接入（OpenAI 兼容协议 / Anthropic / Ollama / DashScope 等多协议），并在原 ai 模块功能之外新增 Agent 市场、长期记忆、多供应商路由、用量分析、短剧创作、语音（ASR/OCR/TTS）、PPT、数字人视频等域。
 
 ## 模块概述
 
-- **模块路径**: `yudao-module-ai1-springai`（单模块布局，无子模块拆分；当前在 `yudao-server/pom.xml` 中处于注释未启用状态）
-- **业务定位**: 参考 XXL-AI 重新实现的 AI Agent 能力模块，采用「harness 编排层 + service 业务层」的分层结构。`harness` 包是平台调用大模型（`Ai1LlmChatTool` / `Ai1LlmModelFactory`）、MCP 服务（`Ai1McpClientTool` / `Ai1McpToolFactory`）、知识库 RAG（`Ai1RagTool`）、SKILL 物化（`Ai1SkillToolFactory`）、长期记忆（`Ai1MemoryTool` / `Ai1MemoryArchiveTool`）、供应商探测（`Ai1ProviderTool`）与会话流（`Ai1SessionStreamTool`）的客户端与工厂集合，模型可调用的工具在会话时才另行装配；Service 层只做校验与消息落库，流式生成与下发整体委托 `Ai1SessionStreamTool`。所有对话/嵌入模型统一按 OpenAI 兼容协议经 Spring AI 程序化构建，配置存数据库（支持 `${ENV}` 占位符，密钥留在环境变量），按「编号 + 配置指纹」Guava 缓存。
-- **技术栈**: Spring Boot 2.7.18（本仓库 JDK8 分支根 pom 实际版本，模块按 Spring AI 1.x 设计、当前注释未启用，校验体系为 javax，见 [pitfalls.md](pitfalls.md) 1.1）+ Spring AI 1.x（spring-ai-openai / spring-ai-client-chat / spring-ai-advisors-vector-store / spring-ai-milvus-store；模块 pom 未声明版本、未导入 spring-ai-bom，见 [code-patterns.md](code-patterns.md) 模块依赖注意）+ MyBatis-Plus + Redisson（RStream / RLock / RTopic，原生 StringCodec）+ Milvus 向量库（milvus-sdk-java 3.0.10）+ MCP Java SDK 2.0.1（stdio / Streamable HTTP 客户端）+ spring-ai-agent-utils 0.13.0（SkillsTool 及 Shell / FileSystem / Glob / Grep / ListDirectory 执行工具）+ Quartz JobHandler
+- **模块路径**: `yudao-module-ai1-springai`（单模块布局；当前在 `yudao-server/pom.xml` 中处于注释未启用状态）
+- **业务定位**: 分为两大部分——① **Agent 平台**：智能体配置（模型 + 系统指令 + 技能/MCP/知识库/联网/记忆开关）、会话与 SSE 流式生成（Redis Stream 异步架构、断线续传、停止生成）、知识库 RAG（文档解析 → 分段 → 向量化 + Elasticsearch 全文索引 → 召回测试）、MCP 工具、SKILL 技能、工作流（TinyFlow）、用量分析与请求日志；② **AI 创作**：图片、音乐、视频、PPT、思维导图、写作翻译、语音识别/合成、OCR、短剧制作等生成能力。
+- **代码基线**: 模块代码为 Spring Boot 3.x 风格（`jakarta.validation` / `jakarta.servlet`，192 个文件全部 jakarta 命名空间），Spring AI 版本为 `cn.iocoder.spring-ai:spring-ai-bom` `2.1.0-jdk8-preview-20261119`（芋道重定位构件，BOM 在 `yudao-dependencies/pom.xml` 统一管理）；本仓库 JDK8 分支根 pom 为 Spring Boot 2.7.18，两套栈不兼容，这也是模块在 yudao-server 保持注释未启用的原因之一（见 [pitfalls.md](pitfalls.md) 1.1）。
 
-## 设计原则
+## 技术栈（版本从 pom.xml 核实）
 
-| 原则 | 说明 |
-|-----|------|
-| harness 工具化、编排与业务解耦 | `harness/package-info` 明确定位：该包是平台调用大模型、MCP、知识库和 SKILL 的客户端与工厂，不是注册给模型调用的 function tool；Service 层只做校验与消息落库，流式生成与下发整体委托 `Ai1SessionStreamTool` |
-| OpenAI 兼容协议统一接入 | 所有供应商的对话与嵌入模型都程序化构建为 `OpenAiChatModel` / `OpenAiEmbeddingModel`（DeepSeek、GLM、Ollama(/v1) 等），连接参数（baseUrl/apiKey/headers/completionsPath）在 Spring AI 1.x 的 `OpenAiApi` 边界适配；`normalizeBaseUrl` 裸地址自动补 `/v1` |
-| 配置进 DB、密钥留环境 | Provider/模型/MCP/SKILL 配置存数据库并支持 `${ENV}` 占位符，仅在发起调用前经 `Ai1Utils.resolveSpringPlaceholders` 解析，接口响应仍返回占位符本身 |
-| 无状态编排 + Redis Stream | 生成任务队列（消费组）、结果流（助手消息编号即结果流标识）、停止意图/通知、执行锁全放 Redis；生成与连接解耦——任意节点都能转发、续传，worker 可独立扩容；会话/消息/记忆水位线落 MySQL |
-| Redisson 原生 RStream + StringCodec | 字段按纯字符串存储，刻意不用项目 RedisTemplate（JSON 序列化会破坏 Stream 字段），也不用 Spring Data opsForStream（阻塞读取无数据时抛 ClassCastException 且占满连接池） |
-| 缓存 + 配置指纹 | 模型（providerId:modelId:配置指纹）、MCP 客户端/工具列表（编号+指纹）、向量存储（嵌入模型实例引用）、SKILL 快照（编号:更新时间指纹）都以指纹为 key，配置变化自然命中新 key 并淘汰旧实例；模型缓存对象含配置指纹，其他节点下次调用即按新配置重建，10 分钟 TTL 仅回收旧 key |
-| SKILL 物化执行 | 数据库文件树物化到 `agent_{agentId}` 本地沙箱，先清空再物化防残留，spring-ai-agent-utils 的 SkillsTool/ShellTools/FileSystemTools/Glob/Grep/ListDirectory 全部限定 allowedDirectory，Shell 后台进程由 `Ai1SkillShellTracker` 统一回收 |
-| 降级与安全兜底 | RAG/记忆装配失败降级跳过并把提示写入思考流；RAG 集合按「调用方先在当前租户查出知识库再传入」防越权；SKILL 路径名 sanitize 防目录穿越；HTTP 探测异常信息脱敏；工具名超长用 sha256 摘要防冲突 |
-| 多租户贯穿 | 全部 11 张业务表 100% 继承 TenantBaseDO；任务投递存在租户才携带 tenantId，worker 统一在 `TenantUtils.execute` 中还原租户上下文（禁止 executeIgnore）；归档 Job 用 @TenantJob 按租户执行 + Redisson 归档锁互斥 |
+| 组件 | 版本 / 构件 | 用途 |
+|------|------------|------|
+| Spring AI | `cn.iocoder.spring-ai:spring-ai-bom` 2.1.0-jdk8-preview-20261119（yudao-dependencies 统一管理） | ChatModel / EmbeddingModel / ImageModel / TranscriptionModel / RerankModel / VectorStore / ToolCallback |
+| Spring AI Alibaba | 1.1.2.2-jdk8-20261119 | 通义千问 DashScope |
+| 向量存储 | spring-ai-starter-vector-store-{milvus / qdrant / redis} | 知识库分段向量（运行时按供应商快照构建） |
+| Elasticsearch | spring-ai tika reader 之外独立接入（`yudao.ai1.knowledge.elasticsearch`） | 知识库全文/混合检索，索引 `{index-prefix}_chunk` |
+| MCP | spring-ai-starter-mcp-server-webmvc + spring-ai-starter-mcp-client（不能引 webflux 变体，见模块 pom 注释） | MCP 服务端与客户端 |
+| TinyFlow | dev.tinyflow:tinyflow-java-core 1.2.6 | AI 工作流执行引擎 |
+| 厂商 SDK | volcengine-java-sdk-ark-runtime 2.0.34（豆包 Seedream）、tencentcloud-sdk-java 3.1.1373（OCR/TTS）、dashscope-sdk-java 2.23.6（OCR/万相视频）、okhttp-jvm 5.5.1 | 多模态生成直连 |
+| 文档解析 | spring-ai-tika-document-reader + PDFBox 2.0.37（Tika 2.9 兼容限制）、POI（经 excel starter）、Docling（可选独立服务） | 知识库文档解析与 PPT 导出 |
+| 其它 | MyBatis-Plus、Redisson（RStream/RTopic/RBucket，StringCodec）、Quartz JobHandler（@TenantJob）、FFmpeg/FFprobe（短剧合成与动作参考校验，外部命令） | 基础设施 |
 
 ## 核心功能点
 
 | 功能域 | 说明 | 关键实体 |
 |-------|------|---------|
-| Agent 编排 | 以「providerId + modelId（对话模型）+ systemPrompt（系统指令）+ knowledgeBaseIds（RAG）+ mcpIds（MCP 工具）+ skillIds（SKILL 技能）+ memoryEnabled（长期记忆）」把平台能力聚合为一个可执行的智能体，status 开启后才可在「Agent 会话」中使用 | `Ai1AgentDO` |
-| 会话与消息 | 会话创建/重命名/删除与消息落库；LLM 流式生成采用「落库占位 + Redis Stream 任务队列 + worker 异步生成 + 结果流回放」异步架构，SSE 连接与生成完全解耦，支持断线续传、停止生成、超时认领与多实例集群扩容 | `Ai1SessionDO`、`Ai1SessionMessageDO` |
-| 模型与供应商 | 供应商维护 OpenAI 兼容端点的 baseUrl/apiKey/自定义 Header（支持 {session} 占位符），模型分对话与嵌入两种类型；提供连通测试（/models 优先，回退 /chat/completions）与远程模型拉取导入 | `Ai1ProviderDO`、`Ai1ModelDO` |
-| 知识库 RAG | 知识库 → 文档 → 向量化 → 检索 → 对话注入全链路；文档纯文本存 MySQL（支持粘贴与 .txt/.md 上传），手动触发向量化（字符级分片 → OpenAI 兼容嵌入 → 写入 Milvus 集合 `knowledge_base_{id}`）；对话链路经 QuestionAnswerAdvisor 注入召回上下文，失败降级跳过 | `Ai1KnowledgeBaseDO`、`Ai1KnowledgeDocumentDO` |
-| MCP 工具 | 管理端维护 MCP 配置（远程 Streamable HTTP / 本地 stdio 进程），提供连通测试（initialize + tools/list）；会话时由 `Ai1McpToolFactory` 把 MCP 工具桥接为 Spring AI FunctionToolCallback，LLM 以 function calling 方式调用 | `Ai1McpDO` |
-| SKILL 技能 | Claude Agent Skills 风格的提示词能力包，以「管理信息表 + 内容文件树表」存储（SKILL.md 为入口，scripts/、reference/ 为固定目录），文件树级 CRUD；物化到本地沙箱目录并注册 SkillsTool 与执行类工具 | `Ai1SkillDO`、`Ai1SkillFileDO` |
-| 长期记忆 | 每个「用户 × Agent」一条 Markdown 记忆（按用户画像/偏好习惯/关键事实/目标与意图/近期进展五个维度），归档 Job 按水位线增量生成；对话时开启 memoryEnabled 的 Agent 自动注入；管理端只提供查询/修改/删除 | `Ai1MemoryDO` |
-| 工作台首页 | 资源总量（Agent/SKILL/MCP/模型数量）、近 N 天每日消息趋势、近 N 天各 Agent 消息排行三类只读统计，无独立表，由 `Ai1HomeMapper` 原生 @Select 聚合；统计 SQL 经 `SqlDialectUtils` 方言化（日期文本、Oracle FROM DUAL），兼容 MySQL/H2/PostgreSQL/Oracle/SQL Server | 无独立实体（`Ai1HomeMapper`） |
+| Agent 编排 | 「我的」Agent 创建/编辑/删除 + 资源编排（技能/MCP/知识库三组开关与绑定校验、联网、记忆开关）+ AI 草稿生成 + Agent 市场（公开 + 启用）+ 控制台管理；创建即可用（status=ENABLE） | `AiAgentDO` |
+| 长期记忆 | 「用户 × Agent」一条 Markdown 记忆，由 AiMemoryArchiveJob 按水位线增量归档；我的三接口（get-my/update-my/clear-my）+ 管理端 CRUD | `AiAgentMemoryDO` |
+| 会话与消息 | 会话生命周期（置顶/换模型/删除）+ 消息 parts 分块存储 + SSE 流式生成（落库占位 → Redis Stream 任务队列 → worker 生成 → 结果流回放），断线续传、跨节点停止生成、worker 扩容 | `AiSessionDO`、`AiSessionMessageDO` |
+| 模型与供应商 | 供应商（一把 apiKey 多模型共用，支持 `${ENV}` 占位符、连通测试、远程模型拉取导入）+ 模型（9 种类型、思考档位、输入模态）+ AI 工具登记表；运行时客户端由 `AiModelFactory` 按平台程序化构建并缓存 | `AiModelProviderDO`、`AiModelDO`、`AiToolDO` |
+| 知识库 RAG | 知识库 → 文档导入（预览判重 + Redis 锁 + 异步处理链路：解析/分段/向量化/全文索引/图片 OCR）→ 分段管理 → 召回测试（向量/全文/混合 + RRF 融合 + 重排降级）；知识库市场 | `AiKnowledgeDO`、`AiKnowledgeDocumentDO`、`AiKnowledgeChunkDO`、`AiKnowledgeDocumentImageDO` |
+| MCP 工具 | 远程 Streamable HTTP / 本地 stdio 配置、连通测试、允许工具清单、`${MCP_*}` 占位符白名单；会话时桥接为 Spring AI ToolCallback，工具多时自动转 Tool Search 代理 | `AiMcpDO` |
+| SKILL 技能 | Claude Agent Skills 风格能力包（管理信息 + 文件树，SKILL.md 入口），ZIP 导入、AI 生成 SKILL.md；会话时以 read_skill 工具 + 系统提示清单方式提供 | `AiSkillDO`、`AiSkillFileDO` |
+| 工作流 | TinyFlow 图编排（graph JSON），试运行执行（旧 LLM 节点不支持） | `AiWorkflowDO` |
+| 用量分析与请求日志 | 用量汇总/趋势/多维明细/「我的」概览（聚合请求日志与会话消息表）；请求日志一行对应一次生成尝试，经 `AiRequestLogAdvisor` 异步采集（bizType 1聊天/2写作/3思维导图/4Agent草稿/5长期记忆） | `AiRequestLogDO`（ai1_usage 无独立表） |
+| 多模态生成 | 图片（通用 ImageModel + 字节 Seedream + Midjourney 全套回调）、音乐（Suno 灵感/自定义/续写/拼接/上传）、视频（字节/可灵/MiniMax/阿里/Google Veo + 数字人 + 动作模仿）、PPT（分镜 JSON + 整页文生图 + 断点续跑 + 导出）、思维导图与写作翻译（SSE 流式，写作 7 场景） | `AiImageDO`、`AiMusicDO`、`AiVideoDO`、`AiPptDO`、`AiMindMapDO`、`AiWriteDO` |
+| 语音（ASR/OCR/TTS） | 语音识别（同步，成功失败都落库）、OCR 文字识别（多平台 OcrModel、文件头嗅探 MIME）、语音合成（异步 + 腾讯云长文本任务轮询）；三层「提交快照 + 终态条件更新」 | `AiAsrDO`、`AiOcrDO`、`AiSpeechDO` |
+| 短剧创作 | 故事 → 剧本版本 → 资产（角色/形象/场景/道具/音频/动作参考）→ 分镜逐场拆分 → 关键帧/镜头视频（requestId 幂等提交）→ FFmpeg 成片合成；画布与 3D 导演工程（JSON + 修订号乐观锁）；生成任务管理端 | `AiDramaProjectDO` 等 12 张表 |
 
 ## API 接口索引
 
-### Agent 编排 (Ai1AgentController)
+共 **32 个 Controller、296 个端点**。按域分节如下，端点明细（路径/方法/权限标识/参数/错误码）见对应 api-*.md：
 
-前缀 `/ai1/agent`。
+| 业务域 | Controller（前缀） | 端点数 | 详情文档 |
+|-------|-------------------|-------|---------|
+| Agent 编排 | AiAgentController（/ai1/agent）、AiAgentMemoryController（/ai1/agent/memory） | 20 | [api-agent.md](api-agent.md) |
+| 会话与消息 | AiSessionController（/ai1/session）、AiSessionMessageController（/ai1/session/message） | 13 | [api-session.md](api-session.md) |
+| 知识库 | AiKnowledgeController（/ai1/knowledge）、AiKnowledgeDocumentController（/ai1/knowledge/document）、AiKnowledgeChunkController（/ai1/knowledge/chunk）、AiKnowledgeDocumentImageController（/ai1/knowledge/document-image） | 33 | [api-knowledge.md](api-knowledge.md) |
+| 模型接入 | AiModelProviderController（/ai1/model-provider）、AiModelController（/ai1/model）、AiToolController（/ai1/tool） | 22 | [api-model.md](api-model.md) |
+| 用量分析 | AiUsageController（/ai1/usage）、AiRequestLogController（/ai1/request-log） | 7 | [api-usage.md](api-usage.md) |
+| 多模态生成 | AiImageController（/ai1/image）、AiMusicController（/ai1/music）、AiVideoController（/ai1/video）、AiPptController（/ai1/ppt）、AiMindMapController（/ai1/mind-map）、AiWriteController（/ai1/write） | 62 | [api-multimodal.md](api-multimodal.md) |
+| 语音 | AiAsrController（/ai1/asr）、AiOcrController（/ai1/ocr）、AiSpeechController（/ai1/speech） | 22 | [api-speech.md](api-speech.md) |
+| 短剧创作 | AiDramaProjectController（/ai1/drama/project）、AiDramaScriptController（/ai1/drama/script）、AiDramaAssetController（/ai1/drama/asset）、AiDramaStoryboardController（/ai1/drama/storyboard）、AiDramaCanvasController（/ai1/drama/canvas）、AiDramaTaskController（/ai1/drama/task） | 81 | [api-drama.md](api-drama.md) |
+| MCP 工具 | AiMcpController（/ai1/mcp） | 11 | [api-mcp.md](api-mcp.md) |
+| SKILL 技能 | AiSkillController（/ai1/skill）、AiSkillFileController（/ai1/skill/file） | 19 | [api-skill.md](api-skill.md) |
+| 工作流 | AiWorkflowController（/ai1/workflow） | 6 | [api-workflow.md](api-workflow.md) |
 
-| 接口路径 | HTTP方法 | 说明 | 权限标识 |
-|---------|---------|------|---------|
-| /ai1/agent/create | POST | 创建 Agent（初始为关闭状态） | ai1:agent:create |
-| /ai1/agent/update | PUT | 更新 Agent（状态不在此修改） | ai1:agent:update |
-| /ai1/agent/delete | DELETE | 删除 Agent，级联删除会话与消息 | ai1:agent:delete |
-| /ai1/agent/delete-list | DELETE | 批量删除 Agent，级联删除会话与消息 | ai1:agent:delete |
-| /ai1/agent/get | GET | 获得 Agent 详情 | ai1:agent:query |
-| /ai1/agent/page | GET | 获得 Agent 分页 | ai1:agent:query |
-| /ai1/agent/simple-list | GET | 获得 Agent 精简列表（会话页选择器用） | 已认证 |
-| /ai1/agent/update-status | PUT | 修改 Agent 状态（开启后才可在会话中使用） | ai1:agent:update |
+> 权限模型总述：管理端 CRUD/分页接口带 `ai1:{域}:{query|create|update|delete|...}` 权限标识（`@PreAuthorize`）；「我的」类接口（*-my、发送消息、创作提交等）大多只做登录校验，靠 Service 层归属校验（`validateXxxMy`）防越权，且对「不存在」与「非本人」抛同一错误码防探测。市场/公开状态维护接口仅管理员。
 
-### 工作台首页 (Ai1HomeController)
+## 数据模型概览
 
-前缀 `/ai1/home`。
+共 **37 张业务表**（`dal/dataobject` 下 10 个包），按域分组；完整字段见 [data-model.md](data-model.md)：
 
-| 接口路径 | HTTP方法 | 说明 | 权限标识 |
-|---------|---------|------|---------|
-| /ai1/home/summary | GET | 获得总量统计（Agent、SKILL、MCP、模型数量） | ai1:home:query |
-| /ai1/home/message-summary-by-date | GET | 获得按日消息统计：近 days 个自然日（含今天）每日消息数量，没有消息的日期补 0 | ai1:home:query |
-| /ai1/home/message-summary-by-agent | GET | 获得按 Agent 消息统计：近 days 个自然日（含今天）各 Agent 的消息数量，按数量倒序 | ai1:home:query |
+| 分组 | 表 | 继承基类 |
+|------|----|---------|
+| Agent | ai1_agent、ai1_agent_memory | TenantBaseDO |
+| 会话 | ai1_session、ai1_session_message | TenantBaseDO |
+| 知识库 | ai1_knowledge、ai1_knowledge_chunk | TenantBaseDO |
+| 知识库 | ai1_knowledge_document、ai1_knowledge_document_image | BaseDO（无租户列，租户隔离靠链路校验） |
+| 模型 | ai1_model_provider、ai1_model、ai1_tool | BaseDO（平台级配置） |
+| 观测 | ai1_request_log | BaseDO |
+| MCP / SKILL | ai1_mcp、ai1_skill、ai1_skill_file | TenantBaseDO |
+| 工作流 | ai1_workflow | BaseDO |
+| 多模态创作 | ai1_image、ai1_music、ai1_video、ai1_ppt、ai1_mind_map、ai1_write | BaseDO |
+| 语音 | ai1_speech、ai1_asr、ai1_ocr | BaseDO |
+| 短剧 | ai1_drama_project、ai1_drama_script、ai1_drama_character、ai1_drama_character_appearance、ai1_drama_location、ai1_drama_visual_asset、ai1_drama_audio、ai1_drama_motion_reference、ai1_drama_storyboard、ai1_drama_video_submission、ai1_drama_canvas、ai1_drama_director | BaseDO |
 
-### 知识库 (Ai1KnowledgeBaseController)
-
-前缀 `/ai1/knowledge`。
-
-| 接口路径 | HTTP方法 | 说明 | 权限标识 |
-|---------|---------|------|---------|
-| /ai1/knowledge/create | POST | 创建知识库 | ai1:knowledge:create |
-| /ai1/knowledge/update | PUT | 更新知识库 | ai1:knowledge:update |
-| /ai1/knowledge/delete | DELETE | 删除知识库（连带删除文档与向量集合） | ai1:knowledge:delete |
-| /ai1/knowledge/delete-list | DELETE | 批量删除知识库（连带删除文档与向量集合） | ai1:knowledge:delete |
-| /ai1/knowledge/get | GET | 获得知识库 | ai1:knowledge:query |
-| /ai1/knowledge/page | GET | 获得知识库分页 | ai1:knowledge:query |
-| /ai1/knowledge/simple-list | GET | 获得知识库精简列表（只含开启状态，供 Agent 绑定下拉） | 已认证 |
-| /ai1/knowledge/search | GET | 知识库检索测试 | ai1:knowledge:search |
-
-### 知识文档 (Ai1KnowledgeDocumentController)
-
-前缀 `/ai1/knowledge/document`。
-
-| 接口路径 | HTTP方法 | 说明 | 权限标识 |
-|---------|---------|------|---------|
-| /ai1/knowledge/document/create | POST | 创建文档（粘贴文本） | ai1:knowledge-document:create |
-| /ai1/knowledge/document/upload | POST | 上传文档（仅支持 .txt / .md 文本文件） | ai1:knowledge-document:create |
-| /ai1/knowledge/document/update | PUT | 更新文档（内容变更后需重新向量化） | ai1:knowledge-document:update |
-| /ai1/knowledge/document/delete | DELETE | 删除文档 | ai1:knowledge-document:delete |
-| /ai1/knowledge/document/delete-list | DELETE | 批量删除文档 | ai1:knowledge-document:delete |
-| /ai1/knowledge/document/get | GET | 获得文档（包含完整内容） | ai1:knowledge-document:query |
-| /ai1/knowledge/document/page | GET | 获得文档分页（不返回文档内容） | ai1:knowledge-document:query |
-| /ai1/knowledge/document/vectorize | POST | 文档向量化（返回分片数量） | ai1:knowledge-document:vectorize |
-| /ai1/knowledge/document/vectorize-all | POST | 知识库批量向量化 | ai1:knowledge-document:vectorize |
-
-### MCP 工具 (Ai1McpController)
-
-前缀 `/ai1/mcp`。
-
-| 接口路径 | HTTP方法 | 说明 | 权限标识 |
-|---------|---------|------|---------|
-| /ai1/mcp/create | POST | 创建 MCP | ai1:mcp:create |
-| /ai1/mcp/update | PUT | 更新 MCP | ai1:mcp:update |
-| /ai1/mcp/delete | DELETE | 删除 MCP | ai1:mcp:delete |
-| /ai1/mcp/delete-list | DELETE | 批量删除 MCP | ai1:mcp:delete |
-| /ai1/mcp/get | GET | 获得 MCP | ai1:mcp:query |
-| /ai1/mcp/page | GET | 获得 MCP 分页 | ai1:mcp:query |
-| /ai1/mcp/simple-list | GET | 获得 MCP 精简列表（只包含开启状态，用于 Agent 绑定 MCP 的下拉选择） | 已认证 |
-| /ai1/mcp/test | POST | MCP 连通测试（initialize + tools/list） | ai1:mcp:test |
-
-### 长期记忆 (Ai1MemoryController)
-
-前缀 `/ai1/memory`。记忆由归档 Job 自动生成，无手工创建入口。
-
-| 接口路径 | HTTP方法 | 说明 | 权限标识 |
-|---------|---------|------|---------|
-| /ai1/memory/update | PUT | 更新长期记忆（仅正文） | ai1:memory:update |
-| /ai1/memory/delete | DELETE | 删除长期记忆（之后根据历史对话重新生成） | ai1:memory:delete |
-| /ai1/memory/delete-list | DELETE | 批量删除长期记忆（之后根据历史对话重新生成） | ai1:memory:delete |
-| /ai1/memory/get | GET | 获得长期记忆 | ai1:memory:query |
-| /ai1/memory/page | GET | 获得长期记忆分页 | ai1:memory:query |
-
-### 模型 (Ai1ModelController)
-
-前缀 `/ai1/model`。
-
-| 接口路径 | HTTP方法 | 说明 | 权限标识 |
-|---------|---------|------|---------|
-| /ai1/model/create | POST | 创建模型 | ai1:model:create |
-| /ai1/model/update | PUT | 更新模型 | ai1:model:update |
-| /ai1/model/delete | DELETE | 删除模型 | ai1:model:delete |
-| /ai1/model/delete-list | DELETE | 批量删除模型 | ai1:model:delete |
-| /ai1/model/get | GET | 获得模型 | ai1:model:query |
-| /ai1/model/page | GET | 获得模型分页 | ai1:model:query |
-| /ai1/model/simple-list | GET | 获得模型精简列表（仅开启状态，用于 Agent 模型、知识库向量化模型下拉） | 已认证 |
-| /ai1/model/remote-list | GET | 拉取供应商远程可用模型并标注是否已导入 | ai1:model:import |
-| /ai1/model/import | POST | 批量导入远程模型，返回实际导入数量 | ai1:model:import |
-
-### 供应商 (Ai1ProviderController)
-
-前缀 `/ai1/provider`。
-
-| 接口路径 | HTTP方法 | 说明 | 权限标识 |
-|---------|---------|------|---------|
-| /ai1/provider/create | POST | 创建供应商 | ai1:provider:create |
-| /ai1/provider/update | PUT | 更新供应商（API 密钥为空表示保持原密钥） | ai1:provider:update |
-| /ai1/provider/delete | DELETE | 删除供应商 | ai1:provider:delete |
-| /ai1/provider/delete-list | DELETE | 批量删除供应商 | ai1:provider:delete |
-| /ai1/provider/get | GET | 获得供应商（apiKey 脱敏返回） | ai1:provider:query |
-| /ai1/provider/page | GET | 获得供应商分页（apiKey 脱敏） | ai1:provider:query |
-| /ai1/provider/simple-list | GET | 获得供应商精简列表（仅开启状态，用于下拉选择） | 已认证 |
-| /ai1/provider/test | POST | 供应商连通测试（GET /models 优先，失败时回退 POST /chat/completions） | ai1:provider:test |
-
-### 会话 (Ai1SessionController)
-
-前缀 `/ai1/session`。
-
-| 接口路径 | HTTP方法 | 说明 | 权限标识 |
-|---------|---------|------|---------|
-| /ai1/session/create-my | POST | 创建【我的】会话 | ai1:session:my |
-| /ai1/session/update-my | PUT | 修改【我的】会话标题 | ai1:session:my |
-| /ai1/session/delete-my | DELETE | 删除【我的】会话，连带删除消息 | ai1:session:my |
-| /ai1/session/my-list | GET | 获得【我的】会话列表（指定 Agent 下，按编号倒序，近似创建时间倒序） | ai1:session:my |
-| /ai1/session/page | GET | 获得会话分页（管理端查看全部用户的会话） | ai1:session:query |
-
-### 会话消息 (Ai1SessionMessageController)
-
-前缀 `/ai1/session/message`。
-
-| 接口路径 | HTTP方法 | 说明 | 权限标识 |
-|---------|---------|------|---------|
-| /ai1/session/message/my-list | GET | 获得【我的】会话消息列表 | ai1:session:my |
-| /ai1/session/message/send-stream | POST | 发送消息（流式，SSE：事件 stream/thinking/message/ping/done/error，思考过程与回复双流输出） | ai1:session:my |
-| /ai1/session/message/resume-stream | POST | 断线续传（流式，SSE），从结果流 lastEventId 之后继续转发，不重新生成 | ai1:session:my |
-| /ai1/session/message/stop-my | POST | 停止【我的】会话生成，终止生成中的助手消息并保留已生成内容 | ai1:session:my |
-| /ai1/session/message/page | GET | 获得会话消息分页（按消息编号倒序取最新页，页内按时间正序） | ai1:session:query |
-| /ai1/session/message/list | GET | 获得会话消息列表（管理端查看任意用户的会话明细） | ai1:session:query |
-
-### SKILL 技能 (Ai1SkillController)
-
-前缀 `/ai1/skill`。
-
-| 接口路径 | HTTP方法 | 说明 | 权限标识 |
-|---------|---------|------|---------|
-| /ai1/skill/create | POST | 创建 SKILL，自动播种固定文件 SKILL.md、scripts/、reference/ | ai1:skill:create |
-| /ai1/skill/update | PUT | 更新 SKILL 的管理信息（名称/描述/版本/状态） | ai1:skill:update |
-| /ai1/skill/delete | DELETE | 删除 SKILL，级联删除内容文件 | ai1:skill:delete |
-| /ai1/skill/delete-list | DELETE | 批量删除 SKILL，级联删除内容文件 | ai1:skill:delete |
-| /ai1/skill/get | GET | 获得 SKILL 详情 | ai1:skill:query |
-| /ai1/skill/page | GET | 获得 SKILL 分页 | ai1:skill:query |
-| /ai1/skill/simple-list | GET | 获得 SKILL 精简列表，只含开启状态，供 Agent 绑定 SKILL 的下拉选择 | 已认证 |
-
-### SKILL 内容文件 (Ai1SkillFileController)
-
-前缀 `/ai1/skill/file`。
-
-| 接口路径 | HTTP方法 | 说明 | 权限标识 |
-|---------|---------|------|---------|
-| /ai1/skill/file/list | GET | 获得 SKILL 文件列表，平铺返回、不返回文件内容 | ai1:skill:query |
-| /ai1/skill/file/get | GET | 获得 SKILL 文件（含内容），编辑时加载 | ai1:skill:query |
-| /ai1/skill/file/create | POST | 创建 SKILL 目录或文件 | ai1:skill:update |
-| /ai1/skill/file/rename | PUT | 重命名 SKILL 目录或文件，固定节点禁止 | ai1:skill:update |
-| /ai1/skill/file/move | PUT | 移动 SKILL 目录或文件，不能移入自身或其后代 | ai1:skill:update |
-| /ai1/skill/file/update-content | PUT | 保存 SKILL 文件内容，目录不支持 | ai1:skill:update |
-| /ai1/skill/file/delete | DELETE | 删除 SKILL 目录或文件，目录递归删除后代 | ai1:skill:delete |
-
-## 数据模型
-
-| 表名 | 说明 | 继承基类 | 关键字段 |
-|-----|------|---------|---------|
-| ai1_provider | AI1 供应商（OpenAI 兼容端点） | TenantBaseDO | name、baseUrl、apiKey、headers（支持 {session} 占位符按会话隔离）、status |
-| ai1_model | AI1 模型（挂在供应商下） | TenantBaseDO | providerId、name、model（模型标识）、type（0 对话 / 1 嵌入）、status |
-| ai1_agent | AI1 Agent（智能体编排核心） | TenantBaseDO | name、introduction、providerId、modelId、systemPrompt、knowledgeBaseIds、mcpIds、skillIds（三组逗号分隔逻辑多对多）、memoryEnabled、status |
-| ai1_knowledge_base | AI1 知识库（向量在 Milvus，不落 MySQL） | TenantBaseDO | name、description、embeddingProviderId、embeddingModelId、chunkSize、chunkOverlap、topK、status |
-| ai1_knowledge_document | AI1 知识文档（原文存 MySQL） | TenantBaseDO | knowledgeBaseId、name、content、chunkCount、status（0 未处理 / 1 已向量化 / 2 失败） |
-| ai1_session | AI1 会话（用户与 Agent 的一次会话） | TenantBaseDO | agentId、userId、title（默认「新会话」，首条提问后替换，上限 50 字符） |
-| ai1_session_message | AI1 会话消息（助手消息编号即 Redis 结果流标识） | TenantBaseDO | sessionId、role（user / assistant）、reasoning（思考过程）、content、status（0 生成中 / 1 完成 / 2 失败） |
-| ai1_memory | AI1 长期记忆（按 Agent + 用户归档） | TenantBaseDO | agentId、userId、content（Markdown 按维度分节）、lastMessageId（增量归档水位线） |
-| ai1_mcp | AI1 MCP 服务连接配置 | TenantBaseDO | name、transport（http / stdio）、url、headers、config（完整 MCP 配置 JSON）、status |
-| ai1_skill | AI1 SKILL（技能定义） | TenantBaseDO | name（兼作物化目录名，租户内唯一）、description、version、status |
-| ai1_skill_file | AI1 SKILL 内容文件（parentId 目录树） | TenantBaseDO | skillId、parentId、name、type（0 目录 / 1 文件）、fileType、content、locked（固定节点不可删改移）、sort |
-
-> 补充：分片向量存于 Milvus 集合 `{collectionPrefix}{知识库编号}`（默认 `knowledge_base_{id}`），不落 MySQL；Redis 键（任务流 `ai1:session:tasks`、结果流 `ai1:session:result:{messageId}`、停止意图、归档/快照锁等）与本地 SKILL 物化目录见 [data-model.md](data-model.md)。所有 DO 均标注 `@KeySequence`（如 `ai1_agent_seq`）。
+> 分段向量不落 MySQL：由 `AiModelFactory#getOrCreateVectorStore` 按供应商快照构建 Milvus / Qdrant / Redis VectorStore；全文索引为 Elasticsearch 单索引 `{index-prefix}_chunk`（默认 `yudao_ai1_knowledge_chunk`），全部知识库共用、按 tenant_id + knowledge_id 过滤隔离。Redis 键（任务流 `ai1:session:tasks`、结果流 `ai1:session:result:{messageId}`、停止意图/广播、执行锁、知识库导入锁）见 data-model.md「其他持久化结构」。所有 DO 均标注 `@KeySequence`（Oracle/PG 等序列主键），MySQL 不受影响。
 
 ## 设计模式
 
 | 模式 | 应用位置 | 用途 |
 |-----|---------|------|
-| 工厂模式 + 配置指纹缓存 | `Ai1LlmModelFactory`（构建 OpenAiChatModel/OpenAiEmbeddingModel）、`Ai1McpToolFactory`（MCP 工具桥接为 FunctionToolCallback）、`Ai1SkillToolFactory`（物化并构建 SkillsTool + 执行类工具） | 按数据库运行时快照程序化构建，缓存 key 携带配置指纹，显式 evict/evictByProviderId/evictByModelId 只失效本节点；其他节点靠 key 中的配置指纹在下次调用时自然重建，TTL 仅回收旧 key；双重检查锁 + 按 ID 串行初始化避免并发重建 |
-| Redis Stream 生产者-消费者 + PEL 超时认领 | `Ai1SessionStreamTool` 的 submit / consumeLoop / reclaimTasks / handleTask（队列 `ai1:session:tasks`，消费组 `ai1-session-workers`） | 生成任务异步化：XADD 投递 → XREADGROUP 消费 → XACK 确认；listPending + claim 认领超时遗留任务实现 worker 故障接管；NOGROUP 时自动重建消费组 |
-| 结果流断点续传 + 双写补偿 | `Ai1SessionStreamTool#streamResult`（XREAD 转发 + lastEventId 重放）、`#completeTaskResult`（终态补偿） | 助手消息编号即结果流标识，SSE 事件 id=条目编号实现续传；DB 回填与结果流写入非同一事务，补偿只补齐缺失 error/done 后才 XACK，接管任务不重跑、按结果流还原部分输出 |
-| 装配-执行-回调骨架（模板方法思想） | `Ai1LlmChatTool.chat` | 固定「装配消息 → 附加 tools/advisors → 流式执行 → 增量回调」骨架，onThinking/onContent 由调用方注入，传输方式（SSE、Redis Stream）由调用方决定，记忆归档等场景复用 |
-| 生命周期回调（SmartLifecycle） | `Ai1SessionStreamTool` implements SmartLifecycle；`Ai1McpClientTool` / `Ai1RagTool` 的 @PreDestroy | worker 依赖其他 Bean 与 Redis，容器刷新完成后启动；stop 时中断生成并逐线程 join 退出、统一等待 Shell 进程回收；@PreDestroy 释放 MCP 连接与 Milvus 连接 |
-| 装饰器模式 | `Ai1SkillShellTracker` 实现 ExecBackend 包装 LocalExecBackend | 在第三方执行后端之上叠加进程生命周期管理：start 登记、cancel 按「移出集合」认领回收，幂等可并发，不侵入 agent-utils 实现 |
-| 分布式锁 + Redisson 看门狗 | `SESSION_TASK_LOCK:{messageId}`（生成执行锁）、`Ai1MemoryLockRedisDAO`（归档锁 tryLock / 快照锁 lock） | 执行锁防并发生成与旧 worker 写入，每次写库/写流前校验锁归属；归档锁按租户互斥、抢不到跳过；快照锁使消息落库事务与归档读取互斥；锁不设租期由看门狗续期 |
-| 水位线（Watermark）增量归档 + 写前 CAS | `Ai1MemoryArchiveTool.archiveOne/getNewMessageList`、`Ai1MemoryServiceImpl.createMemoryIfAgentExists/updateMemoryIfUnchanged` | 只取水位线之后到第一条 GENERATING 消息前的「安全前缀」SUCCESS 消息增量归档；写入前比对水位线与正文，人工改过/删除则放弃，保证人工操作不被覆盖 |
-| 占位符延迟解析 | `Ai1Utils.resolveSpringPlaceholders`（${ENV}）、`Ai1LlmModelFactory.SESSION_PLACEHOLDER`（{session}）、`YudaoAi1Properties.Session.AGENT_NAME_PLACEHOLDER`（{agentName}） | 库中只存占位符、真实密钥留环境变量，仅调用前解析；{session} 支撑按会话隔离的请求 Header 与缓存 key；{agentName} 用于默认系统指令 |
-| 降级容错（fail-soft） | `Ai1SessionStreamTool#generate`（RAG 装配失败跳过并把提示写入思考流）、`#injectMemory`、`Ai1McpToolFactory#buildTools`（单个 MCP 失败跳过） | 记忆/RAG 属增强能力，任何故障都不阻断主对话；单个 MCP 加载失败返回空列表且仅缓存成功结果，允许下次重试 |
-| 适配器/桥接：外部能力 → Spring AI ToolCallback | `Ai1McpToolFactory#buildToolCallback`（FunctionToolCallback + 入参 JSON Schema 透传）、`Ai1SkillToolFactory#buildTools`（SkillsTool + Shell/FileSystem/Glob/Grep/ListDirectory） | 把 MCP 工具与 SKILL 执行能力统一包装为 Spring AI 工具回调，工具名 slugify + 64 字符截短 + sha256 摘要防重名 |
-| 回退探测 | `Ai1ProviderTool.testConnect` | GET /models 优先，非认证失败（非 401/403）时回退 POST /chat/completions 最小请求体，兼容不实现 /models 的 OpenAI 兼容服务 |
-| 反向引用计数防误删 | `Ai1AgentMapper.selectCountByModelIds/selectCountByKnowledgeBaseIds/selectCountBySkillIds`、`Ai1ModelMapper.selectCountByProviderIds`、`Ai1KnowledgeBaseMapper.selectCountByEmbeddingModelIds` | 删除被 Agent 引用的 Provider/模型/知识库/SKILL 前先 selectCount，命中则抛对应错误码，替代外键约束 |
+| 多供应商路由 + 客户端缓存 | `AiModelFactoryImpl`（getOrCreateChatModel/EmbeddingModel/ImageModel/OcrModel/RerankModel/Speech/Transcription/VectorStore…） | 按 `AiPlatformEnum` switch 构建各平台 Spring AI 客户端；Guava 缓存 key 含 apiKey/url/headers 指纹，配置变化自然重建；会话级 ChatModel 单独缓存 |
+| ToolProvider SPI + Tool Search 降级 | `tool/` 包 `AiToolProvider`（getToolCallbacks + getSystemPrompt）：knowledge/mcp/skill/websearch/function 五类 | 会话生成时统一装配工具回调与系统提示；MCP 工具超阈值（默认 10）转 `mcp_tool_search + mcp_tool_call` 两个代理工具 |
+| Redis Stream 异步生成 | `AiSessionStreamRuntime`（投递/worker/结果流/SSE 转发一体） | XADD 任务流（maxLen 5000）→ 消费组 worker → 结果流按助手消息编号回放 → SSE 转发；停止意图 SET + PUBLISH 跨节点广播 |
+| 请求日志埋点（Advisor） | `AiRequestLogAdvisor` + `AiRequestLogServiceImpl`（@Async + REQUIRES_NEW，落库前脱敏） | 一次生成尝试一行：流式 chunk 回调中 synchronized 按 requestId 加锁合并用量 |
+| 通用生成状态机 | 多模态/语音/短剧各域 | PENDING→IN_PROGRESS→SAVING→SUCCESS/FAIL；所有终态更新走「仍为生成中」条件更新（updateByIdAndStatus 等），迟到回调/超时 Job 互不覆盖；Quartz 超时兜底 Job 按域配置 |
+| 外部提交防重与结果治理 | 短剧镜头视频（requestId + parametersHash 幂等）、多模态「先插记录再提交」 | 提交结果未知不自动重试（防重复扣费），由用户 resolve/confirm-fail 人工接管 |
+| 条件回写（状态 + 任务编号） | 短剧成片/镜头视频/出图回写 | 以「状态 + taskId」条件更新防旧结果覆盖新一轮 |
+| 乐观锁 | PPT attempt 轮次、短剧画布/导演工程修订号（+唯一键兜底 DuplicateKeyException） | 前端并发修改返回「已修改请刷新」 |
+
+详见 [code-patterns.md](code-patterns.md)（含各模式的扩展指南）。
 
 ## 依赖关系
 
 - **上游**（本模块依赖）
-  - 业务模块: `yudao-module-system`（用户、部门、租户等系统能力，AdminUserApi 查询用户昵称）、`yudao-module-infra`（文件、配置等基础设施能力）
-  - framework starter: `yudao-spring-boot-starter-biz-tenant`（多租户，任务投递携带 tenantId、@TenantJob）、`yudao-spring-boot-starter-security`、`yudao-spring-boot-starter-mybatis`、`yudao-spring-boot-starter-redis`（Redis/Redisson：RStream、RLock、RTopic、RBucket）、`yudao-spring-boot-starter-test`
-  - 三方 AI: Spring AI（spring-ai-openai 对话/嵌入模型，spring-ai-client-chat，spring-ai-advisors-vector-store 的 QuestionAnswerAdvisor，spring-ai-milvus-store 向量存储；模块 pom 未声明这四个构件的版本号、也未导入 spring-ai-bom，单独构建会因缺版本失败——启用模块前需参考 yudao-module-ai（spring-ai.version=1.1.8）在模块 pom 补充 BOM import 或版本声明）、`milvus-sdk-java` 3.0.10、`spring-ai-agent-utils` 0.13.0（SkillsTool 技能系统及 Shell/FileSystem/Glob/Grep/ListDirectory 执行工具）、`mcp-json-jackson2` 2.0.1（官方 Java MCP SDK，stdio / Streamable HTTP 客户端）
+  - 业务模块: `yudao-module-system`（用户/权限/租户）、`yudao-module-infra`（文件服务预签名、配置）
+  - framework starter: biz-tenant（@TenantJob、TenantUtils）、security、mybatis、redis（Redisson）、protection（@RateLimiter）、job（Quartz）、excel（POI）
+  - 三方 AI: spring-ai-bom 2.1.0-jdk8-preview（Chat/Embedding/Image/VectorStore/MCP）、spring-ai-alibaba、Milvus/Qdrant/Redis vector-store、TinyFlow 1.2.6、火山方舟/腾讯云/DashScope SDK、Tika/PDFBox
 - **下游**（依赖本模块）
-  - `yudao-server` 聚合引用（当前 `yudao-server/pom.xml` 第 112-116 行处于注释未启用状态，启用需取消该段注释后随 yudao-server 打包；无其他业务模块依赖 ai1 模块）
+  - 仅 `yudao-server` 聚合引用（`yudao-server/pom.xml` 第 107 行附近处于注释未启用状态；无其他业务模块依赖 ai1）。启用前需确认运行分支与 Spring Boot/Jakarta 栈匹配（见 pitfalls.md 1.1）。
 
 ## 对外暴露的 API
 
-本模块未提供 `api` 包与跨模块 Api 接口，仅通过 `yudao-server` 以 HTTP 方式对外提供服务（当前处于注释未启用状态）。
+本模块未提供 `api` 包与跨模块 Api 接口，仅通过 `yudao-server` 以 HTTP 方式对外提供服务（当前注释未启用）。
 
 ## 详细文档
 
-- [api-agent.md](api-agent.md) - Agent 编排（模型/知识库/MCP/SKILL 多选绑定与会话链路编排）
-- [api-home.md](api-home.md) - 工作台首页（总量、每日消息趋势、Agent 消息排行）
-- [api-knowledge.md](api-knowledge.md) - 知识库 RAG（文档、向量化、检索测试）
-- [api-mcp.md](api-mcp.md) - MCP 工具接入（连通测试与工具桥接）
-- [api-memory.md](api-memory.md) - 长期记忆（增量归档与水位线）
-- [api-model.md](api-model.md) - 供应商与模型（连通测试、远程模型导入）
-- [api-session.md](api-session.md) - 会话与消息（SSE 流式、断线续传、停止生成）
-- [api-skill.md](api-skill.md) - SKILL 技能（文件树管理与物化执行）
-- [data-model.md](data-model.md) - 数据模型详情（DO、Redis 键、Milvus 集合与物化目录）
+- [api-agent.md](api-agent.md) - Agent 编排与长期记忆（资源编排绑定校验、市场、AI 草稿、记忆归档水位线）
+- [api-session.md](api-session.md) - 会话与消息（SSE 流式、断线续传、停止生成、parts 分块）
+- [api-knowledge.md](api-knowledge.md) - 知识库 RAG（导入、异步处理链路、分段、召回测试、文档图片）
+- [api-model.md](api-model.md) - 模型域（供应商、模型、AI 工具、连通测试、远程导入）
+- [api-usage.md](api-usage.md) - 用量分析与请求日志
+- [api-multimodal.md](api-multimodal.md) - 多模态生成（图片/音乐/视频/PPT/思维导图/写作）
+- [api-speech.md](api-speech.md) - 语音创作（ASR / OCR / TTS）
+- [api-drama.md](api-drama.md) - 短剧创作（剧本/资产/分镜/成片/画布/任务）
+- [api-mcp.md](api-mcp.md) - MCP 工具接入（连接配置、连通测试、工具快照、市场、控制台查询）
+- [api-skill.md](api-skill.md) - SKILL 技能（管理 + 文件树、ZIP 导入、AI 草稿、read_skill 工具）
+- [api-workflow.md](api-workflow.md) - 工作流（TinyFlow 图编排 CRUD 与试运行）
+- [data-model.md](data-model.md) - 数据模型详情（37 张表、Redis 键、向量库与全文索引）
 - [pitfalls.md](pitfalls.md) - 注意事项与已知坑点
-- [code-patterns.md](code-patterns.md) - 代码模式与扩展指南（新增供应商/MCP/SKILL/配置项步骤、关键文件索引）
+- [code-patterns.md](code-patterns.md) - 代码模式与扩展指南（新增平台/工具/创作域步骤、关键文件索引）

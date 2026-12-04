@@ -27,12 +27,12 @@
 **响应**: CommonResult&lt;String&gt; —— 文件访问 URL（如 `https://www.iocoder.cn/yudao.jpg`）
 
 **业务逻辑**:
-1. Controller 读取 MultipartFile 的字节内容，以原文件名、directory、contentType 调用 Service。
-2. `FilePathUtils.validateFileName` 校验文件名合法性，禁止携带目录路径（非法抛 FILE_PATH_INVALID）。
-3. 校验文件内容非空（FILE_IS_EMPTY）；通过文件内容探测真实 MIME 类型（不信任客户端传入的 type），校验其命中 ALLOWED_FILE_TYPES 白名单，或命中 `.bin` 二进制通道（见下方规则表）；图片类型与 `.bin` 二进制文件还要求内容嗅探类型与文件名后缀推断的类型一致，否则抛 FILE_TYPE_NOT_ALLOWED。
-4. 文件名为空时以内容 SHA-256 作为文件名；文件名无后缀时按 MIME 类型补充后缀。
-5. `generateUploadPath` 生成唯一存储路径：校验 path/directory 合法性，默认启用日期前缀（yyyyMMdd 分目录），时间戳后缀默认关闭（可静态开关调整）。
-6. 获取 Master 文件配置对应的 FileClient（无则断言失败），上传内容并得到访问 URL。
+1. Controller 以 try-with-resources 打开 MultipartFile 的 InputStream，连同 file.getSize()、原文件名、directory、contentType 流式传给 Service，边读边写到文件存储器，不再整体读入内存。
+2. `FilePathUtils.validateFileName` 校验文件名合法性，禁止携带目录路径（非法抛 FILE_PATH_INVALID）；文件内容为空（size ≤ 0）抛 FILE_IS_EMPTY。
+3. 文件名为空时按内容摘要命名：先把流边读边写入本地临时文件计算 SHA-256，再从临时文件上传（不把整个文件读入内存）。
+4. 经 BufferedInputStream（支持 mark/reset）只读文件头部探测真实 MIME 类型（不信任客户端传入的 type），校验其命中 ALLOWED_FILE_TYPES 白名单，或命中 `.bin` 二进制通道（见下方规则表）；图片类型与 `.bin` 二进制文件还要求内容嗅探类型与文件名后缀推断的类型一致，否则抛 FILE_TYPE_NOT_ALLOWED。探测后流重置到原位置，上传时不丢失头部内容。
+5. 文件名无后缀时按 MIME 类型补充后缀；`generateUploadPath` 生成唯一存储路径：校验 path/directory 合法性，默认启用日期前缀（yyyyMMdd 分目录），时间戳后缀默认关闭（可静态开关调整）。
+6. 获取 Master 文件配置对应的 FileClient（无则断言失败），调用流式 `upload(InputStream, size, path, type)` 边读边写上传并得到访问 URL。
 7. 将 configId、name、path、url、type、size 插入 infra_file 表，返回 URL。
 
 **错误码**:
@@ -192,10 +192,10 @@
 
 **业务逻辑**:
 1. 从请求 URI 截取 /get/ 之后的路径，为空抛出 IllegalArgumentException；对路径做 URL 解码，解决中文、%、+ 等特殊字符问题。
-2. `validatePath` 校验路径合法性，按 configId 获取 FileClient（经 10 秒异步刷新的本地缓存）读取文件内容。
-3. 内容为 null 时记录 warn 日志并返回 HTTP 404。
+2. `validatePath` 校验路径合法性，按 configId 获取 FileClient（经 10 秒异步刷新的本地缓存）调用 `getStream(path)` 打开文件流，边读边写，不再整体读入内存。
+3. 文件流为 null（文件不存在）时记录 warn 日志并返回 HTTP 404。
 4. 按 configId + path 查询最新文件记录，取其原文件名（无记录则取路径末段）作为下载文件名。
-5. 通过 `FileTypeUtils.writeAttachment` 写出响应：先按内容嗅探修正 MIME 类型（文件名伪装为 svg/html/xml 时以内容为准），图片且非可携带脚本类型时用 `inline` 回显，其余用 `attachment` 下载，可携带脚本类型追加 `Content-Security-Policy: sandbox`；视频类型额外补 `Accept-Ranges: bytes` 与 `Content-Length`。
+5. 通过流式 `FileTypeUtils.writeAttachment(response, filename, InputStream)` 边读边写出响应：先按文件头部与文件名嗅探 MIME 类型（文件名伪装为 svg/html/xml 时以内容为准），图片且非可携带脚本类型时用 `inline` 回显，其余用 `attachment` 下载，可携带脚本类型追加 `Content-Security-Policy: sandbox`。流式输出不设置 Content-Length 与 Accept-Ranges（真实长度未知时不凭空声明），不支持 Range 分段请求，带 Range 的请求仍返回完整内容。
 
 **错误码**:
 
@@ -261,6 +261,8 @@
 
 存储器 storage 取值参见 FileStorageEnum：DB=1、LOCAL=10（本地磁盘）、FTP=11、SFTP=12、S3=20（兼容 MinIO、RustFS、七牛、阿里云、腾讯云、华为云等 S3 协议）。FileClient 通过 Guava LoadingCache 缓存（10 秒异步刷新），Master 配置使用固定缓存键 0。
 
+> **配置反序列化白名单**：`FileClientConfig` 的 `@JsonTypeInfo` 使用 `Id.NAME` + `@JsonSubTypes` 显式注册 5 种配置类（DB/FTP/Local/Sftp/S3），不按输入加载任意类；`@class` 值仍为完整类名，存量数据库配置兼容。`FileConfigDO#parse` 解析时缺少 `@class` 或类型名不在白名单抛 `IllegalArgumentException`（「缺少 FileClientConfig 类型」/「未知的 FileClientConfig 类型」，错误信息不携带原始 JSON）。自定义新存储配置类时必须同步注册进该白名单（见 code-patterns.md 扩展指南）。
+
 **S3 存储器（storage=20）配置要点（S3FileClientConfig）**:
 
 | 字段 | 说明 |
@@ -272,6 +274,8 @@
 | enablePathStyleAccess | 是否启用 PathStyle；MinIO、RustFS 建议 `true`（RustFS 默认使用 PathStyle，虚拟主机风格需服务端额外配置 `RUSTFS_SERVER_DOMAINS`） |
 | enablePublicAccess | 是否公共桶；私有桶需通过 `presignGetUrl` 生成带签名的临时访问地址 |
 | region | 区域；RustFS 需与服务端 `RUSTFS_REGION` 一致，不填写时默认 `us-east-1` |
+
+> 自定义域名私有桶注意：S3FileClient 初始化时会本地签名一次推导出 presignDomain（服务商 endpoint 域名）；`presignGetUrl` 同时识别 domain 与 presignDomain 开头的 URL 并解码还原对象名，修复了「预签名 URL 入库后二次签名签出不存在对象」的问题（阿里云 OSS、七牛自定义域名场景）。
 
 > 初始化脚本 `sql/mysql/ruoyi-vue-pro.sql` 已内置示例配置 `id=36`「RustFS 存储（示例）」（endpoint/domain 指向本机 9000 端口、PathStyle=true、region=us-east-1），需替换为自己的地址与密钥后使用。
 
@@ -480,4 +484,4 @@
 | /app-api/infra/file/presigned-url | GET | 获取预签名上传地址（name + directory），响应 CommonResult&lt;FilePresignedUrlRespVO&gt; | 同 1.2 |
 | /app-api/infra/file/create | POST | 前端直传完成后登记文件（FileCreateReqVO），响应 CommonResult&lt;Long&gt; | 同 1.3 |
 
-> App 端直接复用 `FileService` 的 `createFile(byte[], name, directory, type)` / `presignPutUrl` / `createFile(FileCreateReqVO)`，文件类型校验、路径校验、错误码与上传结果均与 Admin 端（1.1~1.3）一致；下载接口（1.6，@PermitAll）不区分 Admin/App 端。
+> App 端直接复用 `FileService` 的 `createFile(InputStream, size, name, directory, type)`（流式，与 Admin 端一致）/ `presignPutUrl` / `createFile(FileCreateReqVO)`，文件类型校验、路径校验、错误码与上传结果均与 Admin 端（1.1~1.3）一致；下载接口（1.6，@PermitAll）不区分 Admin/App 端。

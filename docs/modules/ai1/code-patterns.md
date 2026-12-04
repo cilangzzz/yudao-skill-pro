@@ -1,331 +1,157 @@
-# AI1 Agent 代码模式与扩展指南 (ai1)
+# AI1 代码模式与扩展指南 (ai1)
 
-> 本文档描述 `yudao-module-ai1-springai` 模块（参考 XXL-AI 重新实现的 AI Agent 能力）的分层结构、代码模式、扩展指南与关键文件索引。格式风格与 [AI 大模型模块 (ai)](../ai/code-patterns.md) 对齐，内容全部来自 ai1 模块源码。
+> 本文档描述 `yudao-module-ai1-springai` 模块的分层结构、核心架构模式与扩展指南，内容全部来自 ai1 模块源码（基线 cf6826e781 / upstream v2026.11）。
 
 ## 模块分层结构
 
-模块在 yudao 标准 `controller / service / dal / framework` 之外，新增了独立的 `harness` 编排层，五层职责边界由 [harness/package-info.java](../../../yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/harness/package-info.java) 明确约定：
-
 ```text
 cn.iocoder.yudao.module.ai1
-├── controller/admin   # HTTP 接口层：VO 校验、权限标识、拼接关联名称
-├── service            # 业务逻辑层：CRUD 校验、消息落库、生成编排的发起入口
-│   └── model/bo       # Ai1ModelRespBO：模型运行时参数快照（跨层契约）
+├── controller
+│   ├── admin            # HTTP 接口层：agent / creation(asr/drama/image/mindmap/music/ocr/ppt/speech/video/write) /
+│   │                    # knowledge / mcp / model / requestlog / session / skill / usage / workflow
+│   └── app              # 预留（仅 package-info）
+├── service              # 业务层：校验、落库、生成编排发起
+│   ├── agent(+memory) / session(runtime) / knowledge(index|search) / model / mcp / skill / workflow / usage / requestlog
+│   └── creation/*       # 创作 11 个子域
 ├── dal
-│   ├── dataobject     # DO 实体（Agent/会话/记忆/模型/知识库/MCP/SKILL）
-│   ├── mysql          # MyBatis Mapper
-│   └── redis          # Redis Key 常量 + Redisson 锁 DAO
-├── harness            # 平台调用大模型/MCP/知识库/SKILL 的客户端与工厂（非 function tool）
-│   ├── llm            # Ai1LlmChatTool / Ai1LlmModelFactory
-│   ├── mcp            # Ai1McpClientTool / Ai1McpToolFactory
-│   ├── rag            # Ai1RagTool（Milvus）
-│   ├── skill          # Ai1SkillToolFactory / Ai1SkillShellTracker
-│   ├── memory         # Ai1MemoryTool / Ai1MemoryArchiveTool
-│   ├── model          # Ai1ProviderTool（HTTP 探测）
-│   └── session        # Ai1SessionStreamTool（投递/worker/结果流/SSE 转发一体）
-├── framework          # 极薄：只注册配置属性与 Swagger 分组
-├── job                # 定时任务（JobHandler + @TenantJob）
-├── enums              # 错误码与业务枚举
-└── util               # Ai1Utils 静态工具
+│   ├── dataobject       # 37 个 DO（10 个包）
+│   ├── mysql            # Mapper（条件更新方法集中在各 Mapper，如 updateByIdAndStatus）
+│   └── redis            # RedisKeyConstants（会话流/停止/执行锁/导入锁）
+├── framework/ai         # AI 基础设施：YudaoAiProperties 配置、AiModelFactory 多平台客户端工厂、
+│   └── core/*           # model（23 平台）/ asr / ocr / rerank / speech / video / webserch / reasoning
+├── tool                 # 会话工具装配：AiToolProvider SPI + 各提供方（knowledge/mcp/skill/websearch/function）+ AiToolCallbackRecorder
+├── job                  # Quartz 定时任务：memory（归档）+ creation（image/music/ppt/speech/video/drama 同步与超时）
+├── enums                # 错误码（ErrorCodeConstants，1_040_000 ~ 1_040_024 段）与业务枚举
+└── util                 # AiCommonUtils（apiKey 脱敏/比对）等
 ```
 
 | 层 | 职责 | 边界约定 |
-|---|------|---------|
-| controller | 接口校验、`@PreAuthorize` 权限、VO 拼接 | 不持有业务状态；关联名称在 Controller 用 `getXxxMap` + `MapUtils.findAndThen` 回填 |
-| service | 业务校验、事务落库 | 流式生成整体委托 `Ai1SessionStreamTool`，Service 不直接调模型 |
-| harness | 调用外部资源的客户端与工厂 | **不是**注册给模型调用的 function tool；模型可调用的工具在会话时由 MCP/SKILL 工厂另行装配 |
-| framework | 自动装配 | `Ai1AutoConfiguration` 只注册 `YudaoAi1Properties`；模型/向量存储/MCP 均由 harness 程序化构建，不注册 Bean |
-| dal/redis | Redisson 原生操作 | Stream 一律 `RStream + StringCodec`，不用项目 RedisTemplate |
+|----|------|---------|
+| controller | VO 校验、`@PreAuthorize`、关联名称回填（getXxxMap + MapUtils） | 「我的」端点无 @PreAuthorize，归属校验下沉 Service |
+| service | 业务校验、事务、生成编排 | 直接经 AiModelFactory/AiModelService 取客户端；流式生成委托 AiSessionStreamRuntime |
+| framework/ai | 平台客户端构建与缓存 | 只依赖 Spring AI 抽象 + 各平台 starter/SDK，不含业务 |
+| tool | 模型可调用的工具装配 | 每个 Provider 调用时按会话用户复核资源可用性（下架/停用/无权跳过），不依赖保存时校验 |
+| job | 超时兜底与结果同步 | 全部 @TenantJob 按租户执行 |
 
-## 代码模式
+## 模式一：多供应商模型路由（AiModelFactory）
 
-### Controller 层规范
+**位置**: `framework/ai/core/model/AiModelFactoryImpl`（接口 `AiModelFactory`）。
 
-- 注解组合：`@Tag(name = "管理后台 - AI1 XXX")`、`@RestController`、`@RequestMapping("/ai1/xxx")`、`@Operation(summary = "xxx")`
-- 权限标识：`@PreAuthorize("@ss.hasPermission('ai1:域:动作')")`，用户侧读写统一用 `ai1:session:my`
-- 「我的」数据归属校验收口在 `Ai1SessionService#validateSessionMy(userId, id)`，失败统一抛 `SESSION_NOT_EXISTS`
+- 平台枚举 `AiPlatformEnum` 23 个平台 ↔ `YudaoAiProperties`（`yudao.ai1.{platform}`）配置一一对应；模型类型 9 种（对话/图片/语音/视频/向量/重排序/音乐/OCR/ASR）。
+- `getOrCreateChatModel / EmbeddingModel / ImageModel / OcrModel / RerankModel / TextToSpeechModel / TranscriptionModel / VectorStore / MidjourneyApi / ArkService / SunoApi / TencentTtsApi` 按 platform switch 构建对应 Spring AI 客户端或厂商 SDK 客户端。
+- **缓存 key 含配置指纹**：`buildClientCacheKey(类型, platform, apiKey, url, headers 指纹, model...)`，Guava 缓存（如 sessionChatModelCache）。配置变化自然 miss 重建，无需显式 evict 传播。
+- **扩展新平台步骤**: ① `AiPlatformEnum` 增加枚举（对齐 yudao.ai1 配置段与字典 ai1_platform）；② `AiModelFactoryImpl` 的对应能力 switch 分支增加平台实现（优先复用 OpenAI 兼容客户端，特殊协议引入厂商 SDK 时在模块 pom 声明并注意依赖冲突排除，参考 dashscope-sdk 的 jsonschema-generator 排除注释）；③ 需要自定义 Header 的平台加入 `HEADERS_CHAT_PLATFORMS` / `HEADERS_EMBEDDING_PLATFORMS` 白名单；④ application.yaml 增加 `yudao.ai1.{platform}` 配置段。
 
-```java
-@Tag(name = "管理后台 - AI1 Agent")
-@RestController
-@RequestMapping("/ai1/agent")
-@Validated
-public class Ai1AgentController {
+## 模式二：会话工具装配 SPI（AiToolProvider）
 
-    @PostMapping("/create")
-    @Operation(summary = "创建 Agent")
-    @PreAuthorize("@ss.hasPermission('ai1:agent:create')")
-    public CommonResult<Long> createAgent(@Valid @RequestBody Ai1AgentSaveReqVO createReqVO) {
-        return success(agentService.createAgent(createReqVO));
-    }
-}
-```
+**位置**: `tool/` 包。
 
-流式接口（发送/续传）用 `SseEmitter` 而非 `Flux`，`produces = MediaType.TEXT_EVENT_STREAM_VALUE`；校验失败不抛异常，返回只含 `error` 事件的 SSE。
+- 接口契约：`getToolCallbacks(context)` 返回本次回复可用工具（不可用返回空列表**不抛异常**，单个提供方失败跳过）；`getSystemPrompt(context, callbacks)` 返回追加到系统指令末尾的说明（如可用技能清单）。
+- 现有提供方：knowledge（knowledge_search）、mcp（MCP 工具桥接为 FunctionToolCallback + Tool Search 代理：工具数超 `yudao.ai1.mcp.tool-search-threshold` 时只暴露 mcp_tool_search / mcp_tool_call）、skill（read_skill + 技能清单提示）、websearch（web_search/web_fetch）、function（内置 Bean 工具：directory_list / weather_query / user_profile_query）。
+- **调用链**: `AiSessionStreamRuntime` worker 装配 → 每个 ToolCallback 经 `AiToolCallbackRecorder` 包装，把调用过程登记为消息的 tool 分块（开始执行时缓冲已冻结则不再调用原工具；每条回复调用上限 `tool.max-calls-per-reply` 默认 20；展示副本截断 32000 字符）。
+- **扩展新工具**: 登记表型工具在 ai1_tool 登记且 name 能被解析为容器 ToolCallback Bean（1_040_010_001）；能力型工具新建 `tool/{域}/XxxToolProvider implements AiToolProvider` 并注册 @Component，Agent 绑定开关在 AiAgentDO 增加对应 enabled + ids 字段并在 AiAgentServiceImpl 编排校验中补齐「开启须至少绑定一个且资源可用」规则。
 
-### Service 层规范
+## 模式三：会话流异步生成（AiSessionStreamRuntime 一体架构）
 
-- 接口 + Impl 模式；`@Resource` 注入依赖
-- 同类自调用 `@Transactional` 方法时，通过 `getSelf()`（`SpringUtil.getBean(getClass())`）取代理保证事务生效
-- 与 harness 双向依赖处用 `@Resource @Lazy` 打破循环依赖
-
-```java
-// Ai1SessionMessageServiceImpl：快照锁内经代理调用事务方法
-Long messageId = memoryLockRedisDAO.lockSnapshot(session.getAgentId(), session.getUserId(),
-        () -> getSelf().createRoundMessages(session, sendReqVO.getContent()));
-
-private Ai1SessionMessageServiceImpl getSelf() {
-    return SpringUtil.getBean(getClass());
-}
-```
-
-业务校验方法 `validateXxxExists` 统一「不存在即抛错误码、存在则返回 DO」，避免二次查询；接口另提供 `default` 方法 `getXxxMap/getXxxList` 供跨域引用计数与名称回填复用。
-
-### 数据访问层（DAL）规范
-
-- MySQL：Mapper 继承 `BaseMapperX`，通用查询封装为接口 `default` 方法，用 `LambdaQueryWrapperX` 的 `eqIfPresent/likeIfPresent`
-- DO 继承 `TenantBaseDO`（Agent/会话/记忆等租户表）；Agent 的集合绑定字段用 `@TableField(typeHandler = LongListTypeHandler.class)` 存逗号分隔字符串（如 `"1,2,3"`，数据库列类型为 varchar），DO 必须保持 `autoResultMap = true`
-
-```java
-@TableName(value = "ai1_agent", autoResultMap = true)
-public class Ai1AgentDO extends TenantBaseDO {
-
-    @TableField(typeHandler = LongListTypeHandler.class)
-    private List<Long> knowledgeBaseIds;   // MCP、SKILL 同构
-}
-```
-
-- 逗号分隔字符串列做引用计数时不能用 `IN`，用 `MyBatisUtils.findInSet` 拼 `FIND_IN_SET`（见 `Ai1AgentMapper#selectCountBySkillIds`）
-- Redis：`Ai1RedisKeyConstants` 集中定义 key 与多租户约定（结果流 key 不带 tenantId、由字段隔离）；锁封装在 `Ai1MemoryLockRedisDAO`，不设租期、由 Redisson 看门狗续期
-- 统计类查询（`Ai1HomeMapper`）用原生 `@Select` + 标量子查询，列别名与 VO 字段同名直接映射；**原生 SQL 必须手写 `deleted = 0`**（不享受 `@TableLogic` 自动拼接；用 0/1 而非 `FALSE`，兼容 Oracle / SQL Server），日期分组、Oracle `FROM DUAL` 等方言差异必须用 `${@cn.iocoder.yudao.framework.mybatis.core.util.SqlDialectUtils@castDateText('create_time')}`、`${@...SqlDialectUtils@fromDual()}` 生成，不能硬编码 `CAST(...)` 或 `DATE(...)`；`${}` 静态方法参数只允许代码中固定且通过 `checkColumn` 白名单校验的列名，业务值继续用 `#{}` 绑定
-- 限量查询用 `BaseMapperX.selectListLimitN(wrapper, limit)` / `selectFirstOne(wrapper)`（走 MyBatis-Plus 分页插件，按执行时数据库生成 `LIMIT` / `ROWNUM` / `OFFSET FETCH`），不要用 `QueryWrapperX.limitN` 拼字面 `LIMIT`（仅 MySQL 可用）；`limit=0` 返回空列表、负数抛 `IllegalArgumentException`，SQL Server 要求 wrapper 带 `ORDER BY`
-
-### harness 层规范（AI 调用统一入口）
-
-业务层不直接依赖 Spring AI SDK，统一经 harness 工具调用：
-
-- 模型获取：`Ai1ModelService#getModelRespBO(providerId, modelId)` 校验后组装不可变快照 `Ai1ModelRespBO`（modelId/model/modelType + providerId/baseUrl/apiKey/headers，`${ENV}` 占位符已解析），harness 不反查 DB、不感知租户
-- 对话执行：`Ai1LlmChatTool#chat(model, systemPrompt, histories, content, tools, advisors, sessionId, onThinking, onContent)` 只执行一次流式会话，通过 `Consumer<String>` 回调思考/回复增量；传输方式（SSE、Redis Stream）由调用方决定，记忆归档等场景复用同一入口
-- 增量回调来自两个 channel：`metadata.get("reasoningContent")` → onThinking、`getText()` → onContent；只含 usage 无输出的尾部分片直接跳过防 NPE
-
-```java
-// Ai1LlmChatTool#chat 内部：tools 参数中混有 MCP/SKILL 的 ToolCallback 与 @Tool 对象：前者 instanceof 直接加入，后者经 ToolCallbacks.from 转换
-List<ToolCallback> callbacks = new ArrayList<>();
-for (Object tool : tools) {
-    if (tool instanceof ToolCallback callback) { callbacks.add(callback); }
-    else { callbacks.addAll(Arrays.asList(ToolCallbacks.from(tool))); }
-}
-// spec.toolCallbacks(callbacks) 统一注册，不能直接传 @Tool 对象
-```
-
-### 异常处理
-
-错误码前缀为 `1-041-XXX-XXX`，按域分段（定义于 `enums/Ai1ErrorCodeConstants.java`）：
-
-| 分段 | 域 | 典型错误码 |
-|-----|-----|-----------|
-| 1_041_000_xxx | 供应商 | `PROVIDER_NOT_EXISTS`、`PROVIDER_HEADERS_INVALID`、`CONFIG_PLACEHOLDER_NOT_RESOLVED` |
-| 1_041_001_xxx | 模型 | `MODEL_TYPE_NOT_CHAT`、`MODEL_USED_BY_AGENT`、`MODEL_IMPORT_ALL_EXISTS` |
-| 1_041_002_xxx | 知识库 | `KNOWLEDGE_BASE_USED_BY_AGENT` |
-| 1_041_003_xxx | 知识文档 | `KNOWLEDGE_DOCUMENT_VECTORIZE_FAIL` |
-| 1_041_004_xxx | MCP | `MCP_COMMAND_REQUIRED`（stdio 必须配 command）、`MCP_URL_REQUIRED` |
-| 1_041_005/006_xxx | SKILL/文件 | `SKILL_USED_BY_AGENT`、`SKILL_FILE_LOCKED` |
-| 1_041_007/008/009/010_xxx | Agent/会话/消息/记忆 | `AGENT_DISABLE`、`SESSION_NOT_EXISTS`、`SESSION_MESSAGE_NOT_EXISTS` |
-
-### 统一响应
-
-- 成功：`CommonResult.success(data)`；失败：`CommonResult.error(ErrorCode)`
-- SSE 事件 data 统一为 JSON 字符串（`JsonUtils.toJsonString(StrUtil.nullToEmpty(data))`）
-
-## 核心技术模式
-
-| 模式 | 应用位置 | 用途 |
-|-----|---------|------|
-| harness 工具化 | `harness/` 全部 `*Tool` / `*Factory` | 编排（`Ai1SessionStreamTool#generate`）与执行（`Ai1LlmChatTool#chat`）分离；编排失败一律降级跳过（RAG/记忆提示写入思考流），不中断对话 |
-| 工厂 + 配置指纹缓存 | `Ai1LlmModelFactory`（Guava Cache，容量 500、写入后 10 分钟过期） | 缓存 key = `providerId:modelId:Objects.hash(配置指纹)[:sessionKey]`；配置变化自然命中新 key，Service 变更时显式 `evictByModelId/evictByProviderId`（仅本节点；其他节点下次调用即按新配置重建，10 分钟 TTL 只回收旧 key） |
-| Redis Stream 生产者-消费者 | `Ai1SessionStreamTool`：任务流 `ai1:session:tasks` + 消费组 `ai1-session-workers` | XADD 投递 → XREADGROUP 消费 → XACK 确认；`reclaimTasks` 认领 PEL 超时任务（接管不重跑）；实现 SmartLifecycle 启停 worker；Redisson 原生 `RStream + StringCodec` 纯字符串存取 |
-| 结果流断点续传 | 助手消息编号即结果流 `ai1:session:result:{messageId}` 标识 | SSE 事件 id = 结果流条目编号，携带 lastEventId 从断点重放不重新生成；DB 回填与结果流写入非同一事务，XACK 前由 `completeTaskResult` 补齐缺失终态 |
-| SKILL 物化执行 | `Ai1SkillToolFactory`（spring-ai-agent-utils 0.13.0） | DB 文件树物化到 `${yudao.ai1.skill.root}/agent_{agentId}`，按「编号:更新时间」指纹整目录重建（先清空防残留）+ `.fingerprint` 标记文件；Shell 后台进程经 `Ai1SkillShellTracker`（装饰器实现 ExecBackend）登记回收 |
-| MCP 桥接 | `Ai1McpToolFactory` + `Ai1McpClientTool`（MCP SDK 2.0.1） | 工具名 = `slugify(MCP名称) + "__" + 原始名`，超 64 字符截短 + sha256 摘要防重名；客户端按「编号+指纹」缓存（闲置 30 分钟过期），`callTool` 在 `synchronized(client)` 内串行 |
-| 水位线增量归档 | `Ai1MemoryArchiveTool` + `Ai1MemoryLockRedisDAO` | 只取水位线之后、第一条 GENERATING 之前的「安全前缀」（≤100 条），写入前 CAS 比对防覆盖人工修改；锁顺序固定「归档锁 → 快照锁」 |
-| RAG 收口 | `Ai1RagTool`（Milvus + QuestionAnswerAdvisor） | 建集合/分片/检索/清理全部收口；向量存储缓存项记录嵌入模型实例引用，实例变化即重建；集合名 = `knowledge_base_{知识库编号}`，调用方必须先在当前租户查出知识库再传入 |
-| 占位符装配 | `Ai1Utils#resolveSpringPlaceholders` + `{session}` + `{agentName}` | 库中只存 `${ENV}`/`{session}` 占位符，调用前边界处解析；密钥留环境变量，接口响应返回占位符原文 |
-
-### Redis Key 约定
-
-会话流与长期记忆的 Redis key 集中定义于 `dal/redis/Ai1RedisKeyConstants.java`，全部用 Redisson 原生 `RStream/RLock/RTopic/RBucket + StringCodec`：
-
-| KEY 格式 | 数据类型 | 用途与多租户约定 |
-|---------|---------|----------------|
-| `ai1:session:tasks` | Stream（字段 tenantId/messageId/agentId/sessionId/content） | 任务队列，所有租户共用，KEY 不带 tenantId，worker 从字段还原租户上下文 |
-| `ai1-session-workers` | Stream 消费组 | 生成 worker 消费组，NOGROUP 时自动重建 |
-| `ai1:session:task-lock:{messageId}` | RLock | 单条消息生成执行锁，按助手消息编号隔离，看门狗续期 |
-| `ai1:session:result:{messageId}` | Stream（字段 type/data） | 结果流，messageId 全局唯一故 KEY 不带 tenantId |
-| `ai1:session:stop:{messageId}` | String | 停止意图，覆盖排队中与其他节点执行中的任务 |
-| `ai1:session:stop` | RTopic | 停止通知广播，即时唤醒执行节点中断生成 |
-| `ai1:memory:archive-lock:{tenantId}` | RLock | 归档锁按租户互斥（tryLock 不等待，抢不到跳过） |
-| `ai1:memory:snapshot-lock:{agentId}:{userId}` | RLock | 快照锁：消息落库事务与归档读取互斥（Agent 编号全局唯一，不带 tenantId） |
-
-## 关键链路
-
-### 消息发送端到端
+**位置**: `service/session/runtime/AiSessionStreamRuntime`（投递入口、worker、结果流、SSE 转发一体承担）。
 
 ```text
-用户发消息
-  → Ai1SessionMessageController#sendSessionMessageStream（POST /ai1/session/message/send-stream，ai1:session:my）
-  → Ai1SessionMessageServiceImpl#sendSessionMessageStream
-      校验会话归属 validateSessionMy + Agent 已开启 validateAgentEnabled
-      → 快照锁 lockSnapshot(agentId, userId) 内 getSelf().createRoundMessages(...)：
-        首条消息自动生成会话标题 → 落库 user 消息（SUCCESS）+ assistant 占位（GENERATING）
-  → Ai1SessionStreamTool#submit：XADD 任务队列（maxLen 5000 近似裁剪）
-  → Ai1SessionStreamTool#open：SseEmitter 提交有界线程池，先下发 stream 事件（data=助手消息编号）
-      随后 streamResult 从结果流 XREAD 转发 SSE 事件（thinking/message/ping/done/error）
-
-worker 侧（SmartLifecycle start 拉起，默认 4 线程）
-  → consumeLoop：每 60s reclaimTasks 认领 PEL 超时任务 + XREADGROUP 阻塞消费
-  → handleTask：tryLock 执行锁 → TenantUtils.execute(tenantId) → executeTask
-  → generate 编排：
-    ① validateAgentExists 重新校验（任务可能路由到其他节点）
-    ② getModelRespBO + Ai1ModelTypeEnum.isChat 校验
-    ③ 取最近 history.limit（默认 20）条历史（跳过 GENERATING 占位、移除末尾当前提问）
-    ④ 系统指令（缺省用 default-system-prompt 替换 {agentName}）+ 记忆注入（失败降级）
-    ⑤ MCP + SKILL 工具装配
-    ⑥ RAG Advisor（失败降级跳过并把提示写入思考流）
-    ⑦ Ai1LlmChatTool#chat 流式执行，增量回调写结果流
-  → 收尾：saveAssistantMessage 回填 + appendResult(done) + XACK
+请求侧：校验 + 落库占位（touchSession 行锁串行化并发；首条消息自动命名 ≤50 字符）
+  → XADD ai1:session:tasks（maxLen 5000，消费组 ai1-session-workers）
+worker：TenantUtils.execute 还原租户 → checkTaskLock（按 worker 线程编号）
+  → 会话模型优先于 Agent 默认模型 → 历史上下文（Token 预算 24000，最早整轮丢弃）
+  → AiToolProvider 装配工具 + AiRequestLogAdvisor 埋点 → 流式生成
+  → 回填消息 parts + Token 用量 → 写结果流 ai1:session:result:{messageId}（先回填后 done）→ XACK
+SSE：XREAD 转发（事件 delta/part/refs/usage，AiSessionStreamEventEnum）
+  → 断线按 lastEventId 重放；停止意图 SET + PUBLISH（RTopic 回调 + 1s 定时兜底）
+容错：worker 宕机 60s reclaimTasks 认领不重跑；孤儿生成 failStaleMessage 收尾；任务丢失回填 FAILED
 ```
 
-### 长期记忆归档
+**扩展约定**: 新增 SSE 事件同步扩展 `AiSessionStreamEventEnum` 并保持 data 为 JSON 字符串；给生成链路加旁路能力（记忆归档、用量统计）复用 advisor / 生成完成回调，不要在 worker 主流程插入阻塞调用；Redis Stream 一律 Redisson RStream + StringCodec（见 pitfalls 2.1）。
+
+## 模式四：请求日志埋点（Advisor + 异步落库）
+
+**位置**: `service/requestlog/AiRequestLogAdvisor` + `AiRequestLogServiceImpl`。
+
+- 一次业务生成尝试一行（bizType：1 聊天 / 2 写作 / 3 思维导图 / 4 Agent 草稿 / 5 长期记忆；status：20 成功 / 30 失败 / 40 取消），requestId 为本地 UUID 并回写到助手消息（或思维导图/写作记录）。
+- 采集在流式 chunk 回调中进行，与取消/收尾并发按 `synchronized(createReqDTO)` 单请求加锁合并用量；落库 `@Async + REQUIRES_NEW`，不阻塞响应；落库前 errorMessage / responseMetadata / 请求头统一经 AiSanitizerUtils 脱敏（apiKey/Authorization/MCP headers 不明文落库）。
+- **扩展新 bizType**: enums 增加 bizType 值 → 生成入口创建 requestLog 并把 advisor 挂到 ChatClient 调用 → 完成回调中 TenantUtils.execute 补租户落库 → 用量聚合（AiUsageServiceImpl 的 bizType 过滤）按需纳入。
+
+## 模式五：生成任务通用状态机（创作域骨架）
+
+**位置**: 多模态六域 + 语音三域 + 短剧，模式完全一致。
 
 ```text
-infra 定时任务触发 Ai1MemoryArchiveJob#execute（@TenantJob 逐租户）
-  → Ai1MemoryArchiveTool#archive：tryLockArchive 抢租户归档锁（抢不到跳过）
-  → 遍历开启且 memoryEnabled 的 Agent × 其下用户 archiveOne：
-    ① 读水位线 lastMessageId → failStaleMessages 收尾超时孤儿生成
-    ② 快照锁内读「安全前缀」（水位线后、第一条 GENERATING 前，≤100 条 SUCCESS 消息）
-    ③ Ai1MemoryTool#generate 按 MEMORY_SECTIONS 五维度生成（用户画像/偏好习惯/关键事实/目标与意图/近期进展）
-       → Ai1Utils.normalizeMemoryMarkdown 规范化 + limitLength 截断
-    ④ 首次 createMemoryIfAgentExists / 再次 updateMemoryIfUnchanged（CAS 防覆盖人工修改）→ 推进水位线
+提交：本地校验（模型平台/密钥一致、参数白名单）→ 插入「生成中」记录（platform/model 快照）
+  → 提交服务商（不包事务；视频域先构建校验再插记录）→ 失败保留记录置 FAIL 供前端看原因
+推进：回调 / Job 轮询同步（AiMidjourneySyncJob、AiMusicSyncJob、AiVideoSyncJob、AiSpeechSyncJob、AiDramaSyncJob）
+  → 转存文件服务 → 终态条件更新 updateByIdAndStatus（仍为生成中才写）
+兜底：超时 Job（AiImageTimeoutJob / AiMusicSyncJob / AiVideoSyncJob / AiPptTimeoutJob / AiDramaSyncJob）
+  → 无进展超时置 FAIL；迟到回调不覆盖终态
 ```
 
-## 扩展指南
+**扩展新创作域步骤**: ① DO（userId + platform/model 快照 + status 状态机 + publicStatus + taskId）与 Mapper（含 updateByIdAndStatus 条件更新）；② Service 提交（先插记录再远程调用，无事务）+ 轮询/回调同步（终态条件更新）；③ 超时兜底 Job（Quartz JobHandler + @TenantJob，超时时长按域配置）；④ 个人端 my 系列接口（无 @PreAuthorize，归属校验）+ 管理端 page/public-status/delete（ai1:{域}:* 权限）；⑤ 错误码新段号 + 市场公开约束；⑥ 与请求日志埋点、脱敏工具对齐。
 
-### 新增模型供应商
+## 模式六：外部提交防重与结果治理
 
-无需改代码——所有供应商统一走 OpenAI 兼容协议（DeepSeek、GLM、Ollama `/v1` 等）：
+- **幂等提交**：短剧镜头视频用 requestId + parametersHash（AiDramaStoryboardServiceImpl#submitStoryboardVideo）：同号同参直接返回、同号异参抛 1_040_018_035；结果未知（超时/5xx）不自动重试，保持待处理由用户 resolve / confirm-fail 人工接管。
+- **条件回写**：成片/镜头视频/出图最终结果按「状态 + 任务编号」条件更新（updateByIdAndComposeStatusAndTaskId 等），被标记失败或重新提交后旧结果不覆盖新一轮。
+- **快照字段**：提交时把 platform/model/modelId/providerId 快照进记录，异步续查只认快照的 providerId（语音域：密钥删除/平台变更置失败，仅停用仍可查）。
+- **回退链**：短剧候选图 selectedIndex + previousImageUrls 撤销、镜头视频提交记录 previousVideo 快照回退、PPT slides.images 历史版本切换。
 
-1. 管理后台创建 Provider（baseUrl + apiKey + headers，密钥用 `${ENV}` 占位符，Header 支持 `{session}` 占位符按会话隔离）
-2. 添加模型，或用「远程模型导入」（`Ai1ProviderTool#listModels` 拉 `GET /models` 解析 `data[].id`）
-3. `Ai1LlmModelFactory` 按 `providerId:modelId:配置指纹` 自动构建并缓存，配置变更由对应 Service 显式失效
+## 模式七：短剧域编排
 
-若供应商非 OpenAI 兼容协议，需在 `harness/llm/Ai1LlmModelFactory` 扩展新的模型构建分支（当前仅 OpenAI 兼容一种），连接参数在 `OpenAiApi` 边界适配而非模型 Options。
+**位置**: `service/creation/drama/`（6 Controller / 12 表）。
 
-### 新增 MCP 服务
+- **流水线状态推进**: 故事想法 →（create-stream 流式创建）→ 剧本版本（多版本共存，最新为当前）→ 资产（角色/形象/场景/道具/音频/动作参考）→ 逐场并行拆分分镜（场次标题正则切分 + 最多 3 场并发 + 时长预算）→ 关键帧（sourceHash 判可用，一次最多 40 个）→ 镜头视频（幂等提交 + Job 同步）→ FFmpeg 成片合成（镜头快照 + maxStoryboardId 判过期 composeStale）。
+- **剧本一致性**: 剧本修改后项目置 SCRIPT_CHANGED，validateScriptNotChanged 拒绝下游生成（1_040_018_027）。
+- **JSON 文档 + 修订号乐观锁**: 画布 / 3D 导演工程整体存储，revision 比对失败抛冲突；首次保存并发由唯一键 DuplicateKeyException 转冲突异常。结构校验在保存侧（2MB/500 节点/1500 连线、24fps/2~60s/80 对象），节点执行由前端调用各业务接口，画布不提交任务。
+- **流式生成**: chatTasks 按项目串行（内存 Map，单机有效）、cache 支持断线续传 stream-resume、前端断开后台完成。
+- **Service 互调**: 循环依赖用 @Lazy 字段注入；异步/事务方法经 getSelf() 代理调用。
 
-1. 管理后台创建 MCP：transport 选 `http`（Streamable HTTP，url + headers）或 `stdio`（config JSON 配 command/args/env）
-2. Agent 保存时绑定 `mcpIds`，会话时 `Ai1McpToolFactory#buildTools` 自动经 `tools/list` 桥接为 `FunctionToolCallback`（入参 JSON Schema 透传）
-3. 用「连通测试」（`Ai1McpClientTool#testConnect`，临时客户端 initialize + listTools）验证
+## 框架能力（v2026.11 同步）
 
-新增 MCP 配置字段时，除了 DO/VO/建表 SQL，**必须把新字段纳入 `buildCacheKey` 的 `Objects.hash` 指纹**，否则修改该字段不会触发客户端重建。
+ai1 实际使用的新增框架能力，写新代码时应优先复用：
 
-### 新增 SKILL
+### 事务提交后动作：JdbcUtils.executeAfterCommit
 
-1. SKILL 管理中创建文件树（根级 `SKILL.md` 必需，缺失则只物化文件不注册技能）
-2. Agent 绑定 `skillIds`，`Ai1SkillToolFactory` 按指纹自动物化重建沙箱
-3. 需要新执行能力时，在 `Ai1SkillToolFactory#buildTools` 追加 agent-utils 工具（当前固定 Shell/FileSystem/Glob/Grep/ListDirectory，均限定 `allowedDirectory`）；会启动外部进程的工具必须经 `Ai1SkillShellTracker` 登记，保证停止/停机时回收
-4. 批量写文件若绕过 `Ai1SkillFileService` 既有写方法，结束后必须手动调 `Ai1SkillServiceImpl#touchSkill` 刷新指纹
+知识库全文索引的写入/删除依赖 MySQL 数据已提交（ES 索引可见性以库为准），统一用框架 `cn.iocoder.yudao.framework.mybatis.core.util.JdbcUtils#executeAfterCommit`（`AiKnowledgeKeywordIndexer`）：
 
-### 新增知识库策略
+```java
+JdbcUtils.executeAfterCommit(() -> doIndexChunks(knowledge, chunkIds));
+```
 
-1. 文档上传格式：在 `Ai1KnowledgeDocumentServiceImpl` 的 `UPLOAD_FILE_SUFFIXES` 追加扩展名（当前仅 `.txt/.md`，用 `IoUtil.readUtf8` 读内容）
-2. 检索增强（rerank/混合检索）：扩展 `Ai1RagTool#search` 与 `#buildAdvisor`，保持「调用方先在当前租户查出知识库 DO 再传入」的租户隔离约定
-3. 更换向量数据库：当前 `getOrCreateVectorStore` 直接构建 `MilvusVectorStore`（依赖 `MilvusServiceClient`），更换向量库需在该方法新增构建分支并把返回类型放宽为 `VectorStore`；新实现同样需手动 `afterPropertiesSet` 建集合/索引
+- 有事务时注册 afterCommit 回调，无事务时立即执行，替代手写 `TransactionSynchronizationManager.registerSynchronization` 判断。
+- afterCommit 里抛出的异常会被 Spring 静默吞掉（只打日志），内部需自捕获并记录失败原因（索引重建由心跳超时 Job 兜底）。
 
-### 给 Agent 新增可编排能力（新工具来源）
+### 宽容 JSON 解析：JsonUtils.parseTreeQuietly
 
-1. `Ai1AgentDO` 增加 `List<Long>` 字段（`@TableField(typeHandler = LongListTypeHandler.class)`，保持 `autoResultMap = true`），同步建表 SQL 与 `Ai1AgentSaveReqVO/Ai1AgentRespVO`
-2. harness 新建 `XxxToolFactory`（`@Component`），提供 `buildTools(Ai1AgentDO)` 返回工具列表，内部缓存用「编号:配置指纹」key 并提供 `evict(agentId)`
-3. `Ai1SessionStreamTool#generate` 工具装配处 `tools.addAll(...)` 挂载；`Ai1AgentServiceImpl#deleteAgentListByIds` 增加 evict 清理
-4. 目标域删除前增加引用计数：`Ai1AgentService` 暴露 `getAgentCountByXxxIds`，命中抛 `XXX_USED_BY_AGENT`
+解析大模型 / 第三方返回的非严格 JSON 片段（并行搜索子代理结果、AJ 数据集样例行）时用 `JsonUtils.parseTreeQuietly(text)`：空字符串或解析失败返回 `null`，不抛异常、不打印原文（原文可能含敏感内容）。失败分支由业务自行降级（如跳过该节点、按纯文本处理）。
 
-### 新增模型类型（如 RERANK）
+### SSE 流式接口的异常响应
 
-1. `enums/model/Ai1ModelTypeEnum` 增加枚举值与 `isXxx()` 静态方法
-2. `Ai1LlmModelFactory` 仿照 `getOrCreateEmbeddingModel` 增加对应 Cache 与构建方法
-3. 消费方用 `isXxx` 校验并新增 `MODEL_TYPE_NOT_XXX` 错误码（1_041_001_0xx 段顺延）；保存 VO（`Ai1ModelSaveReqVO`）的 type 字段已有 `@InEnum(Ai1ModelTypeEnum.class)`，新增枚举值后校验自动放行、无需改动 VO；分页 VO（`Ai1ModelPageReqVO`）的 type 未加该注解
-4. 若新字段参与模型构建，必须同步加入缓存 key 的 `Objects.hash` 指纹
+框架 web starter 新增 `GlobalExceptionContentTypeResolver`：`Accept: text/event-stream` 且不接受任何 JSON 类型的请求抛异常时，预处理器在 `GlobalExceptionHandler` 之前预设 `application/json`，保证返回 `CommonResult` 错误 JSON，而不是内容协商失败转发 `/error` 被 Spring Security 误判 401。会话流（`AiSessionMessageController` 的 SSE 端点）抛业务异常时直接依赖该机制，不要在 Controller 内自行 try/catch 拼错误帧覆盖响应头。
 
-### 新增配置项 / 定时任务
+### Mapper 查询与类型绑定
 
-- 配置项：在 `YudaoAi1Properties` 增加嵌套属性类并给默认值即可（`@EnableConfigurationProperties` 已由 `Ai1AutoConfiguration` 开启）
-- 定时任务：实现 yudao `JobHandler`（参考 `Ai1MemoryArchiveJob` 的 `@TenantJob` 逐租户执行），多节点互斥参考 `Ai1MemoryLockRedisDAO#tryLockArchive` 的 Redisson `tryLock` 用法
+- `BaseMapperX#selectFirstOne(LambdaQueryWrapper)` 新增重载，与 `selectOne` 的区别是不抛 TooManyResults、按排序取第一条；模型配置、会话消息等「取最新一条」场景已使用。
+- `BaseMapperX.JDBC_TYPE_DOUBLE` 常量：Wrapper 显式 `set(column, null, "jdbcType=DOUBLE")` 清空浮点字段（如模型温度参数），避免 PostgreSQL 等强类型库 setNull 类型不匹配，用法同 `JDBC_TYPE_INTEGER`。
 
-### 最佳实践
+## 关键文件索引
 
-- 生成与连接解耦：SSE 断开不影响生成，任意节点可转发、续传；worker 可独立扩容
-- 降级容错：RAG/记忆/MCP 单点失败跳过并把提示写入思考流，不让会话中断；不要自动重跑有副作用的工具
-- 写入前校验执行权：每次写 DB/结果流前 `checkTaskLock(lock, workerThreadId)`，XACK 不能放 finally 无条件执行
-- 安全兜底：SKILL 路径 sanitize 防目录穿越；HTTP 探测异常只回传异常类名不回传原文；worker 执行禁止 `TenantUtils.executeIgnore`（会跨租户读取）
-- MCP stdio 与 SKILL Shell/FileSystem 工具会在服务器启动本地进程，多租户不可信部署需自行评估
 
-## 模块依赖
-
-当前在 `yudao-server/pom.xml` 中处于注释未启用状态（「AI1 Agent 相关模块（Spring AI）。默认注释，保证编译速度」），启用需取消该段注释后随 yudao-server 打包。上游内部依赖 system / infra 与 tenant/security/mybatis/redis 等 starter，模块特有的外部依赖明细如下：
-
-| 依赖 | 版本 | 用途 |
-|-----|------|-----|
-| spring-ai-openai | 未声明版本（见下方注意） | 对话/嵌入模型（OpenAI 兼容协议），排除 swagger-annotations-jakarta |
-| spring-ai-client-chat | 未声明版本（见下方注意） | ChatClient 1.x（agent-utils 的 Spring AI 依赖为 provided，显式对齐基础项目的 1.x ChatClient） |
-| spring-ai-advisors-vector-store | 未声明版本（见下方注意） | RAG Advisor（QuestionAnswerAdvisor） |
-| spring-ai-milvus-store | 未声明版本（见下方注意） | Milvus 向量存储，排除 slf4j-reload4j 解决日志冲突 |
-| milvus-sdk-java | 3.0.10 | Milvus Java SDK，同样排除 slf4j-reload4j |
-| spring-ai-agent-utils | 0.13.0 | SkillsTool 技能系统（SKILL.md）及 Shell/FileSystem/Glob/Grep/ListDirectory 执行工具 |
-| mcp-json-jackson2 | 2.0.1 | 官方 Java MCP SDK（stdio / Streamable HTTP 客户端） |
-
-> **注意（spring-ai 版本管理缺口）**：模块 pom 只在注释中提到 spring-ai-bom（「以下依赖不在 spring-ai-bom 中，需显式声明版本」），但**没有实际导入 spring-ai-bom，也未给四个 spring-ai 构件写版本号**；父 pom 链（root pom → yudao-dependencies）同样不管理 spring-ai。当前模块在根 pom 与 yudao-server 中均处于注释未启用状态，掩盖了该问题；单独构建 `yudao-module-ai1-springai` 会因 spring-ai 依赖缺版本而解析失败。启用模块前需在模块 pom 补充 `spring-ai-bom` import 或显式版本（可参考 yudao-module-ai：`spring-ai.version=1.1.8` 并在其 pom 内导入 spring-ai-bom）。
-
-## 关键文件
-
-| 文件路径 | 说明 |
-|---------|------|
-| `yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/harness/package-info.java` | harness 层边界约定的权威定义 |
-| `yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/harness/session/Ai1SessionStreamTool.java` | 会话流一体工具：投递/续传入口 + 生成 worker + 结果流 + SSE 转发（SmartLifecycle） |
-| `yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/harness/llm/Ai1LlmChatTool.java` | LLM 会话工具：按给定模型与消息执行一次流式会话 |
-| `yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/harness/llm/Ai1LlmModelFactory.java` | LLM 模型工厂：程序化构建 OpenAI 兼容模型 + 配置指纹缓存 |
-| `yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/harness/mcp/Ai1McpToolFactory.java` | MCP 工具工厂：MCP 工具桥接为 FunctionToolCallback |
-| `yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/harness/mcp/Ai1McpClientTool.java` | MCP 客户端工具：http/stdio 传输、连接缓存与串行保护 |
-| `yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/harness/rag/Ai1RagTool.java` | RAG 工具：Milvus 向量化/检索/清理 + QuestionAnswerAdvisor 装配 |
-| `yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/harness/skill/Ai1SkillToolFactory.java` | SKILL 工具工厂：文件树物化 + agent-utils 工具集构建 |
-| `yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/harness/skill/Ai1SkillShellTracker.java` | Shell 进程跟踪器：装饰 ExecBackend，统一回收后台进程 |
-| `yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/harness/memory/Ai1MemoryTool.java` | 长期记忆工具：读取/合并/生成 |
-| `yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/harness/memory/Ai1MemoryArchiveTool.java` | 记忆归档工具：水位线增量归档 + 乐观写回 |
-| `yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/harness/model/Ai1ProviderTool.java` | 供应商工具：OpenAI 兼容接口原始 HTTP 探测 |
-| `yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/framework/ai/config/YudaoAi1Properties.java` | 配置类（prefix=yudao.ai1）：Milvus/Session/Skill/Memory 四组 |
-| `yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/framework/ai/config/Ai1AutoConfiguration.java` | 自动配置入口：只注册配置属性绑定 |
-| `yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/dal/redis/Ai1RedisKeyConstants.java` | Redis Key 常量：会话流与记忆锁的 key 格式与多租户约定 |
-| `yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/util/Ai1Utils.java` | 静态工具：`${ENV}` 占位符解析、Header 校验、记忆 Markdown 规范化 |
-| `yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/enums/Ai1ErrorCodeConstants.java` | 错误码定义（1-041 段） |
-| `yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/controller/admin/agent/Ai1AgentController.java` | Agent Controller 模板（权限标识、VO 拼接写法参考） |
-| `yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/service/session/Ai1SessionMessageServiceImpl.java` | 消息发送入口：快照锁 + getSelf() 事务代理的标准用法 |
-| `yudao-module-ai1-springai/src/main/java/cn/iocoder/yudao/module/ai1/job/Ai1MemoryArchiveJob.java` | 定时任务模板：JobHandler + @TenantJob |
-
-## 领域模型
-
-### 聚合根
-
-| 聚合根 | 包含实体 | 说明 |
-|-------|---------|------|
-| Agent | `Ai1AgentDO` | 编排核心：绑定 Provider/Model/知识库/MCP/SKILL（后三者 `LongListTypeHandler` 逗号分隔字符串列）+ 系统指令 + 记忆开关 |
-| 会话 | `Ai1SessionDO`、`Ai1SessionMessageDO` | 会话包含消息；助手消息编号同时是 Redis 结果流标识 |
-| 知识库 | `Ai1KnowledgeBaseDO`、`Ai1KnowledgeDocumentDO` | 文档向量化进 Milvus，集合名按知识库编号隔离 |
-| SKILL | `Ai1SkillDO`、`Ai1SkillFileDO` | 文件树（parentId 邻接表）物化到本地沙箱执行 |
-
-### 值对象
-
-| 值对象 | 说明 |
-|-------|------|
-| `Ai1ModelRespBO` | 模型调用参数运行时快照（harness 与 service 的跨层契约） |
-| `Ai1ModelTypeEnum` | 模型类型枚举（当前 CHAT/EMBEDDING） |
-| `Ai1McpTransportEnum` | MCP 传输方式（http/stdio） |
-| `Ai1SessionStreamEventEnum` | SSE 事件枚举（stream/thinking/message/ping/done/error，done/error 为终态） |
-| `Ai1SessionMessageStatusEnum` | 消息状态机（GENERATING → SUCCESS/FAILED） |
+| 文件 | 说明 |
+|------|------|
+| framework/ai/config/YudaoAiProperties.java | `yudao.ai1.*` 全量配置（23 平台 chat、midjourney、web-search、mcp、memory.max-length、session.stream/history/tool、knowledge.docling/elasticsearch/image） |
+| framework/ai/core/model/AiModelFactoryImpl.java | 多平台客户端工厂（缓存指纹、平台 switch） |
+| service/session/runtime/AiSessionStreamRuntime.java | 会话流式生成一体运行时（投递/worker/结果流/SSE/停止/续传） |
+| service/session/runtime/AiSessionMessagePartBuffer.java | parts 分块缓冲（同类型追加、引用去重替换、32000 字符上限） |
+| tool/AiToolProvider.java + tool/* | 工具装配 SPI 与五类提供方 |
+| tool/AiToolCallbackRecorder.java | 工具调用 → tool 分块记录器 |
+| service/requestlog/AiRequestLogAdvisor.java | 请求日志采集 Advisor（Token 用量、脱敏、异步落库） |
+| service/knowledge/index/AiKnowledgeIndexService*.java | 文档处理链路（解析/分段/图片/向量化/全文索引/心跳超时） |
+| service/knowledge/search/AiKnowledgeSearchServiceImpl.java | 三模式召回（混合并行 + RRF/加权和 + 重排降级） |
+| dal/redis/RedisKeyConstants.java | Redis 键定义 |
+| enums/ErrorCodeConstants.java | 1_040_000 ~ 1_040_024 错误码段 |
+| job/creation/*、job/memory/AiMemoryArchiveJob | 各域同步/超时 Job 与记忆归档（@TenantJob） |
+| yudao-server/src/main/resources/application.yaml（yudao.ai1 段） | 部署级配置示例 |

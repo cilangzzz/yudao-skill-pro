@@ -22,7 +22,7 @@ references:
       crm: docs/modules/crm/code-patterns.md
       erp: docs/modules/erp/code-patterns.md
       bpm: docs/modules/bpm/code-patterns.md
-      ai: docs/modules/ai/code-patterns.md
+      ai1: docs/modules/ai1/code-patterns.md
       iot: docs/modules/iot/code-patterns.md
       mp: docs/modules/mp/code-patterns.md
       report: docs/modules/report/code-patterns.md

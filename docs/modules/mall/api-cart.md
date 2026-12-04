@@ -3,12 +3,12 @@
 > 记录会员用户在 App 端的购物车（表 `trade_cart`），仅 App 端提供接口（无 admin Controller）。购物车项在提交结算时被 `TradeOrderUpdateServiceImpl.createOrder` 引用，下单后通过 `TradeOrderItemDO.cartId` 关联回溯（见 [data-model.md](data-model.md) 的 CartDO 一节）。
 
 ## 接口路径前缀
-/app-api/trade/cart  (Controller: AppCartController，`@Tag(name = "用户 App - 购物车")`)
+/trade/cart  (Controller: AppCartController，`@Tag(name = "用户 App - 购物车")`)
 
 ## 1. 购物车操作（全部以登录用户 `getLoginUserId()` 为数据归属）
 
 ### 1.1 添加购物车商品
-- **路径**: POST /app-api/trade/cart/add
+- **路径**: POST /trade/cart/add
 - **权限**: 仅需 App 登录（无 `@PreAuthorize`）
 - **说明**: 按 `userId + skuId` 维度添加购物车项；同 SKU 已存在时合并数量
 
@@ -28,7 +28,7 @@
 4. 不存在：插入新记录，`spuId` 取自校验通过的 SKU（`sku.getSpuId()`），`selected = true`。
 
 ### 1.2 更新购物车商品数量
-- **路径**: PUT /app-api/trade/cart/update-count
+- **路径**: PUT /trade/cart/update-count
 - **权限**: 仅需 App 登录
 - **说明**: 修改指定购物车项的购买数量
 
@@ -47,7 +47,7 @@
 3. 仅更新 `count` 字段。
 
 ### 1.3 更新购物车商品选中
-- **路径**: PUT /app-api/trade/cart/update-selected
+- **路径**: PUT /trade/cart/update-selected
 - **权限**: 仅需 App 登录
 - **说明**: 批量勾选 / 取消勾选购物车项
 
@@ -63,7 +63,7 @@
 **业务逻辑**: `cartMapper.updateByIds(ids, userId, ...)` 按 `ids + userId` 批量更新 `selected` 字段，不校验 SKU。
 
 ### 1.4 重置购物车商品
-- **路径**: PUT /app-api/trade/cart/reset
+- **路径**: PUT /trade/cart/reset
 - **权限**: 仅需 App 登录
 - **说明**: 将某个购物车项切换为另一个 SKU 并设置数量（规格变更场景），整体在一个事务内完成
 
@@ -82,7 +82,7 @@
 2. 按 `userId + 新 skuId` 查询是否已有购物车项：已存在则走 `updateCartCount` 合并数量；不存在则走 `addCart` 新建。
 
 ### 1.5 删除购物车商品
-- **路径**: DELETE /app-api/trade/cart/delete
+- **路径**: DELETE /trade/cart/delete
 - **权限**: 仅需 App 登录
 - **说明**: 批量删除当前用户的购物车项（标记删除）
 
@@ -93,14 +93,14 @@
 **业务逻辑**（`CartServiceImpl#deleteCart`）: 按 `ids + userId` 查询归属当前用户的购物车项，列表为空直接返回（不报错），否则按查到的记录 id 集合 `deleteByIds` 批量标记删除——传入不属于本人或已删除的 id 会被静默忽略。
 
 ### 1.6 查询用户在购物车中的商品数量
-- **路径**: GET /app-api/trade/cart/get-count
+- **路径**: GET /trade/cart/get-count
 - **权限**: 仅需 App 登录
 - **说明**: 返回当前用户购物车商品总数量（`selectSumByUserId` 对 `count` 求和）
 - **响应**: CommonResult&lt;Integer&gt;
 - **备注**: 源码 `CartServiceImpl#getCartCount` 留有 `// TODO 芋艿：需要算上 selected`，当前求和不区分是否选中；角标展示如需只统计选中项，需在扩展时自行过滤。
 
 ### 1.7 查询用户的购物车列表
-- **路径**: GET /app-api/trade/cart/list
+- **路径**: GET /trade/cart/list
 - **权限**: 仅需 App 登录
 - **说明**: 返回当前用户购物车列表，按有效 / 失效拆分，并拼接 SPU、SKU 信息
 

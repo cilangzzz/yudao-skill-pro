@@ -13,7 +13,7 @@
 - `@RequestMapping('/system/xxx')`：路由前缀
 - `@Validated`：参数校验
 - `@Operation(summary = 'XXX')`：接口文档说明
-- `@PreAuthorize('@ss.hasPermission('system:xxx:add')')`：权限校验
+- `@PreAuthorize('@ss.hasPermission('system:xxx:create')')`：权限校验（操作为「创建」用 `create`，查询用 `query`，与菜单按钮权限标识一致）
 - `@PermitAll`：允许匿名访问（如登录接口）
 
 **示例**：
@@ -177,6 +177,8 @@ if (dataPermission != null && !dataPermission.enable()) {
 | 1_002_002_000 | 角色不存在 | ROLE |
 | 1_002_003_000 | 用户账号已经存在 | USER |
 | 1_002_004_000 | 已经存在该名字的部门 | DEPT |
+| 1_002_014_006~008 | 验证码错误次数过多 / 超过当前 IP 每日、每小时短信发送数量 | SMS_CODE |
+| 1_002_018_000 | 社交授权失败，原因是：{} | SOCIAL_USER |
 | 1_002_015_000 | 租户不存在 | TENANT |
 
 **使用示例**：
@@ -201,6 +203,31 @@ return success(userService.getUser(id));
 // 失败响应（通常由全局异常处理器处理）
 throw exception(USER_NOT_EXISTS);
 ```
+
+### SSE 通知推送（SseSenderApi）
+
+system 通过 infra 的 `SseSenderApi` 向在线管理端用户推送通知公告（事件名 `notice-push`），底层是框架 `yudao-spring-boot-starter-websocket` 新增的 `framework/sse` 包。适用场景：需要弹窗提醒在线管理员的系统级消息，作为站内信（落库、需拉取）之外的实时通道；推送接口同时保留 WebSocket 通道（`WebSocketSenderApi`）供旧前端使用。
+
+```java
+// NoticeController：`/system/notice/push` 接口，手动推送指定公告给在线用户
+// transport 参数选择通道：WEBSOCKET（默认，兼容旧版本）或 SSE
+@Resource
+private SseSenderApi sseSenderApi;
+
+if (TRANSPORT_SSE.equals(transport)) {
+    sseSenderApi.sendObject(UserTypeEnum.ADMIN.getValue(), "notice-push", notice);
+} else if (TRANSPORT_WEBSOCKET.equals(transport)) {
+    webSocketSenderApi.sendObject(UserTypeEnum.ADMIN.getValue(), "notice-push", notice);
+} else {
+    throw exception0(BAD_REQUEST.getCode(), "推送方式必须是 WEBSOCKET 或 SSE");
+}
+```
+
+注意事项：
+
+- `yudao.sse.enable` 默认 `false`，未开启时 `SseSenderApi` **静默 no-op**（不报错），不要依赖发送返回值判断送达；前端应同时监听 WebSocket 与 SSE 两种推送（`/infra/sse/get-config` 返回 `websocketEnabled`、`sseEnabled` 供前端选择通道）。
+- `messageType` 即 SSE 的 `event` 名，需与前端 `EventSource.addEventListener` 监听名一致；`sendObject` 自动将对象序列化为 JSON。
+- 推送按发送时的租户上下文隔离：只投递给同租户的连接；`UserTypeEnum.ADMIN` 广播（不指定 userId）只发给当前租户的管理端连接。
 
 ## 扩展指南
 
@@ -269,7 +296,7 @@ dictDataApi.validateDictDataList("system_user_sex", Collections.singletonList("1
 | yudao-framework-tenant | TenantBaseDO, @TenantIgnore | 多租户支持 |
 | yudao-framework-mybatis | BaseMapperX, BaseDO | MyBatis 增强 |
 | yudao-framework-redis | @Cacheable, RedisKeyConstants | Redis 缓存 |
-| yudao-module-infra | FileApi、WebSocketSenderApi | 文件上传、WebSocket 推送 |
+| yudao-module-infra | ConfigApi、WebSocketSenderApi、SseSenderApi | 参数配置读取、WebSocket / SSE 推送 |
 
 ### 外部依赖（第三方库）
 
@@ -354,9 +381,10 @@ dictDataApi.validateDictDataList("system_user_sex", Collections.singletonList("1
 | API | 用途 |
 |-----|------|
 | PermissionCommonApi（framework-common） | 基础权限校验能力 |
-| FileApi（yudao-module-infra） | 文件上传（用户头像等） |
+| ConfigApi（yudao-module-infra） | 读取参数配置（如注册功能开关 `system.user.register-enabled`） |
+| WebSocketSenderApi / SseSenderApi（yudao-module-infra） | 通知公告向在线用户推送（`notice-push`） |
 
-**消息队列**：暂未使用。
+**消息队列**：未接入外部消息队列；邮件/短信异步发送与用户资料变更通知通过 Spring 应用事件实现（`mq/producer/*` 经 `applicationContext.publishEvent` 发布，`mq/consumer/*` 以 `@EventListener` 监听，历史包名沿用）。
 
 ### 表关系（ER 关系）
 

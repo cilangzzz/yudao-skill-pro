@@ -73,11 +73,11 @@ TenantUtils.execute(channel.getTenantId(), () -> getSelf().notifyOrder(channel, 
 
 ### 3.2 过期关单与同步任务有严格的前置校验顺序，不能"先关再说"
 
-**问题**: `PayOrderServiceImpl.expireOrder(order)` 必须先遍历该订单所有 `PayOrderExtensionDO`：拓展单已支付 → 直接返回不关单（可能是数据不一致）；渠道查询结果为已退款 → 返回并要求人工介入（说明丢了 SUCCESS 中间态）；渠道查询已支付 → 先补 `notifyOrder`。`syncOrder` 中查询渠道返回"订单不存在/已关闭"时也不能关闭本地订单——用户可能还没付完，渠道回调尚未到达。
+**问题**: `PayOrderServiceImpl.expireOrder(order)` 与 `closeOrder(id, order)` 已统一收敛到私有方法 `closeOrder0(order)`：逐个遍历该订单待支付的 `PayOrderExtensionDO`，调用渠道关单 `client.closeOrder(no)`（不再像旧版 expireOrder 那样只查询渠道状态）——渠道返回已支付 → 走 `notifyOrder` 幂等补单后不关单；渠道返回已关闭 → CAS 更新拓展单为 CLOSED；其它状态保持待支付交由回调/同步任务/下次过期任务处理。全部拓展单关闭后还要**复查**无新提交的待支付拓展单（并发提交支付的防护），最后才 CAS 关闭支付主单。`syncOrder` 中查询渠道返回"订单不存在/已关闭"时也不能直接关闭本地订单——用户可能还没付完，渠道回调尚未到达。
 
-**原因**: 定时任务是回调的兜底手段，优先级低于渠道回调；贸然关单会导致"用户实际支付成功、本地却是已关闭"的资损级故障。
+**原因**: 定时任务是回调的兜底手段，优先级低于渠道回调；贸然关单会导致"用户实际支付成功、本地却是已关闭"的资损级故障。而"只查询不关单"也有漏洞——查询到待支付后、关单前用户仍可能在渠道完成支付，本地关单后回调失败漏单，因此过期处理也改为显式调用渠道关单。关单与并发提交支付之间存在窗口，关单期间新提交的拓展单不能被遗留，故关主单前需复查。
 
-**解决**: 修改 `expireOrder`/`syncOrder` 时保持"先拓展单、后主单；先查渠道、再落库"的顺序，保留 `syncOrder` 中对 `isClosed(respDTO.getStatus())` 直接 `return false` 的兜底注释逻辑，让订单随渠道一起过期后再关闭。
+**解决**: 修改 `expireOrder`/`closeOrder` 时保持统一走 `closeOrder0`："先拓展单、后主单；先渠道关单、再落库"，保留关主单前对新待支付拓展单的复查；`syncOrder` 保持对非 CLOSED 渠道状态直接跳过的兜底逻辑。
 
 ### 3.3 钱包充值退款的冻结/解冻状态机与 afterBalance 特例
 
@@ -146,6 +146,14 @@ TenantUtils.execute(channel.getTenantId(), () -> getSelf().notifyOrder(channel, 
 **原因**: 退款属于资金操作，权限口径应与「更新会员用户余额」保持一致，避免普通运营账号误操作造成资损。
 
 **解决**: 升级后，缺少该权限的角色调用会返回 403。需给运营 / 客服角色补授权 `pay:wallet:update-balance`，前端退款按钮按该权限标识（`v-hasPermi`）控制显示；不要为了兼容旧行为而把权限注解去掉。
+
+### 5.4 渠道配置的反序列化是白名单制，访问日志会整体移除 config
+
+**问题**: 新增渠道配置类后，渠道创建/更新接口保存的 config 无法反序列化（抛 `IllegalArgumentException("缺少 PayClientConfig 类型")` 或 Jackson 多态类型错误）；或排查接口问题时在访问日志里看到明文的商户私钥 / API 密钥。
+
+**原因**: 两处安全加固。其一，`PayClientConfig` 的 Jackson 多态注解从 `@JsonTypeInfo(use = Id.CLASS)`（按输入 `@class` 加载任意类，存在反序列化风险）改为 `@JsonTypeInfo(use = Id.NAME, property = "@class")` + 显式 `@JsonSubTypes` 白名单（类型名仍沿用完整类名，兼容存量数据库数据）；`PayChannelDO.PayClientConfigTypeHandler` 解析 JSON 时同样只认 switch 中注册的 `AlipayPayClientConfig` / `WxPayClientConfig` / `NonePayClientConfig`，且错误信息不再回显原始 JSON。其二，`PayChannelController` 的 create/update 接口标注 `@ApiAccessLog(sanitizeKeys = "config")`——config 是含商户私钥、API 密钥的 JSON 字符串，无法递归脱敏，故整体从访问日志中移除。
+
+**解决**: 新增渠道配置类时，必须同时在 `PayClientConfig` 的 `@JsonSubTypes` 中注册（name 为完整类名）并在 `PayChannelDO#parseClientConfigJson`（TypeHandler）的 switch 中增加分支，缺一会在保存/读取渠道时反序列化失败；排查渠道配置问题时直接查库，不要依赖访问日志。
 
 ## 6. 错误码与通知重试相关
 

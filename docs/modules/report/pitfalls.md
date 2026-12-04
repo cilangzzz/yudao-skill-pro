@@ -12,25 +12,11 @@
 
 **解决**: 建表 SQL 必须包含 `tenant_id bigint` 列（注意：本仓库 `sql/mysql/ruoyi-vue-pro.sql` 中没有该表的建表语句，只有菜单 INSERT，切勿仅按 DO 字段自建表）。若业务上确认该表不做租户隔离（按 creator 隔离即可），必须给 `GoViewProjectDO` 加 `@TenantIgnore` 注解，或将表名加入 `yudao.tenant.ignore-tables` 配置，两者选一。
 
-### 1.2 认证失败路径泄漏 TenantIgnore 标志
+### 1.2 认证失败路径的 TenantIgnore 标志（已修复，扩展时保持 finally 写法）
 
-**问题**: 携带无效 token 访问积木报表时，同一请求线程后续的数据库查询会跳过租户过滤，存在跨租户数据风险。
+**说明**: `JmReportTokenServiceImpl#buildLoginUserByToken` 先执行 `TenantContextHolder.setIgnore(true)` 再调 `oauth2TokenApi.checkAccessToken(token)`；当前实现已用 `finally` 恢复进入前的租户 ignore 状态（认证失败不再残留 `IGNORE` 标志）。
 
-**原因**: `JmReportTokenServiceImpl#buildLoginUserByToken` 先执行 `TenantContextHolder.setIgnore(true)` 再调 `oauth2TokenApi.checkAccessToken(token)`，但三条失败路径——token 为空、`checkAccessToken` 返回 null、抛 `ServiceException`——都提前 `return null`，没有恢复 `setIgnore(false)`（只有认证成功的第 129 行才恢复）。且 `IGNORE` 是 `TransmittableThreadLocal`，会随 TTL 传播到 jmreport 异步导出等子线程。
-
-**解决**: 二次开发时建议把标志恢复放进 `finally`：
-
-```java
-TenantContextHolder.setIgnore(true);
-try {
-    OAuth2AccessTokenCheckRespDTO accessToken = oauth2TokenApi.checkAccessToken(token);
-    // ...
-} finally {
-    TenantContextHolder.setIgnore(false);
-}
-```
-
-正常请求结束时由 `TenantContextWebFilter#doFilterInternal` 的 `finally TenantContextHolder.clear()` 兜底清理，但请求处理期间的窗口仍然存在。
+**注意**: 二次开发改写认证逻辑时必须保持 `finally` 恢复写法——`IGNORE` 是 `TransmittableThreadLocal`，一旦在失败路径残留，会随 TTL 传播到 jmreport 异步导出等子线程，造成跨租户数据风险。
 
 ### 1.3 积木报表链路的租户上下文全靠手工维护
 
@@ -42,13 +28,13 @@ try {
 
 ## 2. 安全与权限相关
 
-### 2.1 /get-by-sql 可执行任意 SQL
+### 2.1 /get-by-sql 的 SQL 能力仍取决于数据库账号权限
 
-**问题**: 拥有 `report:go-view-data:get-by-sql` 权限的用户可以通过请求体直接执行任意 SQL，等于开放主库的任意查询能力。
+**问题**: 拥有 `report:go-view-data:get-by-sql` 权限的用户可以通过请求体执行 SELECT 查询，可读取的表、列与租户范围取决于本接口的菜单权限与数据库账号的权限；权限授予过宽等于开放主库的查询能力。
 
-**原因**: `GoViewDataController#getDataBySQL` 把请求体 `GoViewDataGetBySqlReqVO` 的 `sql` 字符串原样交给 `GoViewDataServiceImpl#getDataBySQL` 的 `jdbcTemplate.queryForRowSet(sql)` 执行，没有白名单、没有只读校验（仅有 `@NotEmpty` 非空校验）。另外该端点用的是 `@RequestMapping("/get-by-sql")`，未限定 HTTP 方法，GET/POST/PUT/DELETE 均可命中。
+**现状（已加固）**: 该端点已收窄为**仅 POST**（`@PostMapping("/get-by-sql")`），且 `GoViewDataServiceImpl` 做 SQL 加固——Druid WallProvider 校验为单条只读 SELECT（MySQL/PG 方言）、禁注释/HINT/变量赋值/deny 函数、SQL 长度 ≤100000、超时 300 秒、结果上限 10 万行、仅支持 MySQL/MariaDB/PostgreSQL、检测 `@DSTransactional` 本地事务直接拒绝；MySQL/PostgreSQL 额外执行 `SET TRANSACTION READ ONLY` / `SET SQL_SELECT_LIMIT`。
 
-**解决**: 该权限（菜单 id 345"使用 SQL 查询数据"）只能授予可信的报表管理员角色。二次开发可加固：仅允许 SELECT 语句、拆解并校验表白名单、或改为前端传数据集 ID 而非 SQL 原文。注意项目 CSRF 已全局禁用（`YudaoWebSecurityConfigurerAdapter` 中 `csrf(AbstractHttpConfigurer::disable)`），切勿将该端点暴露到公网。
+**解决**: 该权限（菜单 id 345"使用 SQL 查询数据"）仍只能授予可信的报表管理员角色。注意项目 CSRF 已全局禁用，切勿将该端点暴露到公网。
 
 ### 2.2 GoView 项目查询/更新/删除不校验归属，存在水平越权
 
@@ -91,7 +77,7 @@ if (project == null || !Objects.equals(project.getCreator(), String.valueOf(getL
 
 **原因**: 根 `pom.xml` 的 `<module>yudao-module-report</module>` 与 `yudao-server/pom.xml` 的依赖声明默认都被注释；`application.yaml` 中 `spring.ai.chat.client.enabled=false` 的注释说明：`ChatClient.Builder` 自动配置要求唯一的 ChatModel Bean，而项目会创建多个，ai + report 模块同时引入时会启动报错。
 
-**解决**: 同时打开根 pom 的 `<module>` 与 yudao-server pom 的 `<dependency>` 两处注释；保持 `spring.ai.chat.client.enabled=false` 不要恢复；首次启用还需按上游/官方 SQL 建 `report_go_view_project` 表（含 `tenant_id`，见 1.1）以及积木报表自带的 `jimu_*`、`onl_drag_*` 表（由 starter 官方 SQL 维护，不在本仓库）。集成 UReport2 后还额外需要 `report_ureport_file` 表与 Redis（见第 6 节）。
+**解决**: 同时打开根 pom 的 `<module>` 与 yudao-server pom 的 `<dependency>` 两处注释；保持 `spring.ai.chat.client.enabled=false` 不要恢复；首次启用还需按上游/官方 SQL 建 `report_go_view_project` 表（含 `tenant_id`，见 1.1）以及积木报表自带的 `jimu_*`、`onl_drag_*` 表（由 starter 官方 SQL 维护，不在本仓库）。集成 UReport2 后还额外需要 `report_ureport_file` 表与 Redis（见第 6 节）；使用 AJ-Report 还需自建 9 张 `report_aj_*` 表与 AJ 菜单权限（见第 7 节）。
 
 ## 4. 功能限制相关
 
@@ -111,13 +97,13 @@ if (project == null || !Objects.equals(project.getCreator(), String.valueOf(getL
 
 **解决**: 大数据集在 SQL 层做聚合/分页；需要查其它数据源时按类注释的思路，为对应数据源新建 `JdbcTemplate` Bean 再注入使用，不要复用默认实例。
 
-### 4.3 积木仪表盘的字典与日志是空实现
+### 4.3 积木仪表盘的字典与日志仍是默认实现
 
-**问题**: 仪表盘（drag）里配置系统数据字典、记录操作日志不生效。
+**问题**: 仪表盘（drag）里配置系统数据字典、记录操作日志未对接 yudao 体系。
 
-**原因**: `JmOnlDragExternalServiceImpl` 的 `getDictItems`、`getTableDictItems`、`getCategoryTreeDictItems`、`getUserDictItems`、`getDeptsDictItems`、`addLog` 等方法全部直接调用 `IOnlDragExternalService` 接口的 default 方法返回，没有任何对接 yudao 的业务逻辑；`JmReportConfiguration` 中对应 Bean 名为 `jmOnlDragExternalService2`，注释写着"暂时注释：可以按需实现后打开"。
+**现状**: `JmOnlDragExternalServiceImpl` 的 `@Bean` 注册已恢复启用并加 `@Primary`（`JmReportConfiguration#jmOnlDragExternalService2`），积木仪表盘的字典/日志回调现在实际走芋道的实现；但 7 个方法仍全部调用接口 default 方法（占位空逻辑），未对接 `DictDataApi` 与操作日志。
 
-**解决**: 需要字典/日志能力时，实现 `IOnlDragExternalService` 接口，把 yudao 的 `DictDataApi`、日志服务等对接进去，并在 `JmReportConfiguration` 中替换该 Bean。
+**解决**: 需要字典/日志能力时，直接在该实现类中对接 yudao 的 `DictDataApi`、日志服务等（Bean 已注册生效，无需再改 `JmReportConfiguration`）。
 
 ## 5. 其它
 
@@ -129,13 +115,11 @@ if (project == null || !Objects.equals(project.getCreator(), String.valueOf(getL
 
 **解决**: 判断"已发布"用 `CommonStatusEnum.ENABLE.getStatus()`；入参校验沿用 `GoViewProjectUpdateReqVO#status` 上的 `@InEnum(CommonStatusEnum.class)`，新增 VO 时保持一致。
 
-### 5.2 错误码分两段，ajreport 包是待删除的占位目录
+### 5.2 错误码按子域分段，新码在对应段内顺延
 
-**问题**: 扩展 report 模块时错误提示较少（目前仅 GoView 项目不存在、UReport2 报表模板不存在两个业务错误码）；`ajreport` 相关子包看似可用，实际为空壳。
+**说明**: `ErrorCodeConstants` 目前定义三个子域段：GoView `1_003_000_000~004`（含 SQL 加固后的 DB_NOT_SUPPORTED/TRANSACTION_NOT_SUPPORTED/ROWS_EXCEED）、UReport2 `1_003_001_000`、AJ-Report `1_003_002_000~219`（按小模块再分：通用 000–019、数据源 020–049、数据集 050–089、数据集脚本 090–109、报表 110–129、大屏 130–159、Excel 160–189、分享 190–219）。
 
-**原因**: `ErrorCodeConstants` 定义了 `GO_VIEW_PROJECT_NOT_EXISTS(1_003_000_000)`（GoView 域）与 `UREPORT2_FILE_NOT_EXISTS(1_003_001_000)`（UReport2 域）两个错误码；`controller/admin/ajreport`、`service/ajreport`、`convert/ajreport`、`dal/dataobject/ajreport`、`dal/mysql/ajreport` 等 5 个包只有 `package-info.java`（多数注释为"TODO 芋艿：占位，待删除"，`convert/ajreport` 为"TODO 占位，后续删除"，`controller/admin/ajreport` 无注释）；`framework/jmreport/core/web` 包也标注了"占位，后续会基于 Filter 实现积木报表的认证等功能，替代 JmReportTokenServiceImpl"。
-
-**解决**: 新增功能时按子域在对应段内顺延错误码（GoView 用 `1_003_000_xxx`，UReport2 用 `1_003_001_xxx`；注意避开 system 的 1_002 段与 member 的 1_004 段）；不要在 ajreport 占位包里写代码，后续版本会被删除；jmreport 认证若要改造，参考 `framework/jmreport/core/web` 包注释的规划方向。
+**解决**: 新增功能时按子域在对应段内顺延错误码（GoView 用 `1_003_000_xxx`，UReport2 用 `1_003_001_xxx`，AJ-Report 用 `1_003_002_xxx`；注意避开 system 的 1_002 段与 member 的 1_004 段）。原 `convert/ajreport`、`dal/*`、`service/ajreport` 等占位 `package-info.java` 已被真实代码取代并删除，可直接在对应子包开发。
 
 ## 6. UReport2 集成相关
 
@@ -234,3 +218,49 @@ if (project == null || !Objects.equals(project.getCreator(), String.valueOf(getL
 **原因**: `UReport2FileServiceImpl` 对 `reportDefinitionCache` 使用 `@Autowired(required = false)`，因为 `ureport.enabled=false` 时 `UReport2Configuration` 不注册该 Bean，保存/删除仍可用但不会清理本实例缓存。
 
 **解决**: 扩展代码注入缓存时同样使用 `required = false` 或 `ObjectProvider`，并判空处理。
+
+## 7. AJ-Report 集成相关
+
+### 7.1 9 张 report_aj_* 表的生产 DDL 不在种子 SQL
+
+**问题**: 按仓库 `sql/` 初始化数据库后启用 AJ 报表，访问任意 `/admin-api/report/aj/**` 接口报表不存在。
+
+**原因**: `sql/mysql/ruoyi-vue-pro.sql` 只包含 5 个 AJ 字典类型及字典项（`report_aj_data_source_type`、`report_aj_data_set_type`、`report_aj_data_set_transform_type`、`report_aj_report_type`、`report_aj_share_valid_days`），不含 AJ 表的建表语句；表结构唯一来源是测试资源 `yudao-module-report/src/test/resources/sql/create_tables.sql`（H2 方言）。
+
+**解决**: 启用前参考该测试 DDL（见 [data-model.md](data-model.md) 2.3）自行转换为生产方言建表；每张表都必须含 `tenant_id bigint NOT NULL DEFAULT 0` 列（即使 DO 继承 BaseDO、无 tenantId 字段，租户插件也会追加条件，同 1.1 的坑点）；同时为 AJ 菜单与按钮权限（`report:aj:*`）补齐 `system_menu` 记录并分配角色。
+
+### 7.2 AJ 域 8 张表的 DO 继承 BaseDO，但物理表全部含 tenant_id
+
+**问题**: 以为 AJ 域「DO 没有 tenantId 字段」就不需要 `tenant_id` 列，建表后 SQL 报 `Unknown column 'tenant_id'`。
+
+**原因**: 与 `GoViewProjectDO` 同型——`TenantDatabaseInterceptor#computeIgnoreTable` 只对继承 `TenantBaseDO` 或标注 `@TenantIgnore` 的实体放行；AJ 域仅 `AjShareDO`（report_aj_share）继承 `TenantBaseDO`，其余 8 张表的 DO 都继承 `BaseDO`，全部被租户插件追加 `tenant_id` 条件、INSERT 自动补列。
+
+**解决**: 9 张 `report_aj_*` 物理表统一含 `tenant_id` 列；不要给这 8 个 DO 加 `@TenantIgnore` 或把表名加入 `yudao.tenant.ignore-tables`，否则大屏/数据集/数据源将失去租户隔离。
+
+### 7.3 分享令牌安全：token-secret 必须 ≥32 字符，匿名接口不信任请求头租户
+
+**问题**: 配置过短的 `yudao.report.ajreport.share.token-secret` 启动失败；或在网关伪造 `tenant-id` 请求头越权访问他人租户的分享。
+
+**原因**: `AjReportProperties` 对 `share.token-secret` 有 `@AssertTrue` 启动校验（长度 ≥32）；不配置时每条分享用私有 `token_seed`（32 字节随机）派生 HS256 签名密钥。匿名接口（`/report/aj/share-access/**`，类级 `@PermitAll + @TenantIgnore`）按库中分享记录定位租户、经 `TenantUtils.execute` 切换，不采用请求头的租户编号。
+
+**解决**: token-secret 通过 `openssl rand -base64 32` 等方式生成足够长的随机值；分享码输错计数与锁定依赖 Redis（`report:aj:share_verify_fail:{shareCode}`，默认输错 5 次锁 600 秒），生产必须保证 Redis 可用。
+
+### 7.4 Excel 导出 PDF 需要服务器中文字体
+
+**问题**: Excel 报表导出 PDF 报「找不到可用的中文字体」（AJ_EXCEL_PDF_FONT_NOT_FOUND 1_003_002_169）。
+
+**原因**: PDFBox 子集嵌入需要带 TrueType 轮廓的字体文件；服务器无中文字体、或配置的字体是 CFF 轮廓（.otf，如 Noto Sans CJK）时不支持。
+
+**解决**: 在服务器安装中文字体，或配置 `yudao.report.ajreport.excel.pdf-font-path` 指向 .ttf/.ttc 文件（如文泉驿微米黑）；不要使用 CFF 轮廓的 .otf。
+
+### 7.5 分页取数的 ORDER BY 限制与脚本权限
+
+**问题**: 表格组件分页取数报 1_003_002_073/074，或含脚本的数据集操作报 1_003_002_056。
+
+**原因**: SQL Server（TOP/OFFSET）等分页取数要求 SQL 带最外层 ORDER BY，且 ORDER BY 列必须是查询结果里的列（列名、别名或序号）；只有表格组件支持分页取数（1_003_002_138）。JS/Groovy 脚本由独立权限 `report:aj:data-set:script` 控制（Service 内动态校验），创建/修改/复制含脚本的数据集、测试预览未保存脚本、校验参数都需要它。
+
+**解决**: 分页取数的 SQL 末尾按唯一键（或含唯一键的列组合）排序；给需要开发脚本内容的用户分配「脚本」按钮权限；没有脚本权限的用户提交与库中一致的脚本时（带编号 + data-set:update 权限）测试预览不受影响。
+
+### 7.6 登录即可访问的精简接口不得带出敏感字段
+
+**说明**: `data-set/simple-list`（无 query/sampleResult）、`data-set/get-by-code`（无 query/sourceCode/脚本/sampleResult）、`data-source/simple-list`（无 config）三个接口无 `@PreAuthorize`（登录即可访问），只返回最少字段。数据源详情接口的口令与 HTTP 第三方鉴权密钥一律置空返回（修改时需重新输入）。修改这些接口或新增同型接口时，禁止带出连接配置、查询内容、结果样例等敏感字段；数据源的 create/update/test-connection 接口日志已用 `@ApiAccessLog(sanitizeKeys = "config")` 脱敏。

@@ -45,6 +45,8 @@
 
 **业务逻辑**: 1. 校验 grant_type 为合法授权类型，且不允许 implicit 模式；2. 从 Basic 认证中解析 client_id / client_secret，校验客户端存在、启用、授权类型、scope 范围与 redirect_uri 合法（**redirect_uri 必须与客户端已注册的 redirect_uris 完全相等**，采用精确匹配而非前缀匹配）；3. 按模式分发：authorization_code 消费授权码（校验 code 存在、未过期，且 clientId / redirect_uri / state 与授权码记录匹配）后创建令牌；password 模式先 authenticate 账号密码再创建令牌；client_credentials 模式以 userId=0 创建令牌；refresh_token 模式刷新令牌（**旧访问令牌保留不删除**，仅当刷新令牌本身已过期时才级联删除其名下访问令牌并返回 401）；4. 创建令牌时生成刷新令牌与访问令牌（UUID），访问令牌有效期取客户端 accessTokenValiditySeconds，写入 MySQL 与 Redis；5. 转换为 OAuth2OpenAccessTokenRespVO 返回。
 
+> 安全说明：该端点标注 `@ApiAccessLog(sanitizeKeys = "code")`，访问日志中的授权码 code 会被脱敏，防止授权码换取访问令牌的凭据泄露（refresh_token、password、client_secret 已在默认敏感字段中）。
+
 **错误码**:
 
 | 错误码 | 说明 |
@@ -411,7 +413,7 @@
 |-----|------|------|
 | data | Boolean | 删除成功返回 true |
 
-**业务逻辑**: 1. 调用 AdminAuthService.logout，登出类型为"管理员删除"（LOGOUT_DELETE）；2. 内部移除访问令牌（MySQL + Redis），**同时级联删除同一 refresh_token 名下的其它访问令牌**，并删除该刷新令牌，最后记录登出日志。
+**业务逻辑**: 1. 调用 AdminAuthService.logout，登出类型为"管理员删除"（LOGOUT_DELETE）；2. 内部移除访问令牌（MySQL + Redis），**同时级联删除同一 refresh_token 名下的其它访问令牌**（若登出的访问令牌不在按 refresh_token 查出的列表中，会补删；访问令牌按主键升序逐个删除），并删除该刷新令牌，最后记录登出日志。
 
 ### 3.3 批量删除访问令牌
 

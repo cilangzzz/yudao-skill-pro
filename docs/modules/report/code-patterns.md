@@ -59,7 +59,7 @@ public class GoViewProjectServiceImpl implements GoViewProjectService {
 
     @Override
     public Long createProject(GoViewProjectCreateReqVO createReqVO) {
-        GoViewProjectDO goViewProject = GoViewProjectConvert.INSTANCE.convert(createReqVO)
+        GoViewProjectDO goViewProject = BeanUtils.toBean(createReqVO, GoViewProjectDO.class)
                 .setStatus(CommonStatusEnum.DISABLE.getStatus());
         goViewProjectMapper.insert(goViewProject);
         return goViewProject.getId();
@@ -99,16 +99,46 @@ public interface GoViewProjectMapper extends BaseMapperX<GoViewProjectDO> {
 }
 ```
 
+### 乐观锁（@Version + OptimisticLockerInnerInterceptor）
+
+框架 mybatis starter 已全局装配 MyBatis-Plus 的 `OptimisticLockerInnerInterceptor`：DO 带 `@Version` 字段且版本值非空时，`updateById` 会自动追加 `version = ?` 条件并回写 `version + 1`，更新影响 0 行即并发冲突。AJ 报表子域的 `AjDashboardDO`、`AjDataSetDO`、`AjDataSourceDO`、`AjReportDO`、`AjExcelDO` 等 DO 已使用该机制防止多端编辑互相覆盖：
+
+```java
+// DO 侧
+@Version
+private Integer version; // 建议列默认值 0，NOT NULL
+
+// Service 侧：updateById 返回 false 即版本冲突，转换为业务异常（参考 AjDashboardServiceImpl）
+if (dashboardMapper.updateById(dashboard) == 0) {
+    throw exception(AJ_DATA_VERSION_CONFLICT); // 1_003_002_001「数据已被他人修改，请刷新后重试」
+}
+```
+
+注意事项：乐观锁只对 `updateById(entity)` 生效，`LambdaUpdateWrapper` 的 `update` 不带版本条件；新增 DO 想接入时同步在建表 SQL 加 `version` 列；查询回显时必须把 version 带给前端、提交时原样带回，否则永远冲突或永远不拦截。
+
+### 宽容 JSON 解析（JsonUtils.parseTreeQuietly）
+
+数据集字段预览/样例解析（`AjDataSetServiceImpl`）对第三方数据源返回的 JSON 使用 `JsonUtils.parseTreeQuietly`：空串或解析失败返回 `null` 而非抛异常，失败时按「无样例数据」降级展示，不要让格式异常阻断数据集保存。
+
 ### 异常处理
 
-错误码段：`1_003_000_000`（GoView 域）、`1_003_001_000`（UReport2 域）
+错误码段：`1_003_000_xxx`（GoView 域）、`1_003_001_xxx`（UReport2 域）、`1_003_002_xxx`（AJ-Report 域，000~219 按小模块再分段）
 
 | 错误码 | 消息 | 常量名 |
 |-------|------|--------|
 | 1_003_000_000 | GoView 项目不存在 | GO_VIEW_PROJECT_NOT_EXISTS |
+| 1_003_000_001 | GoView SQL 不合法：{} | GO_VIEW_SQL_INVALID |
+| 1_003_000_002 | GoView SQL 查询不支持当前数据库，仅支持 MySQL、MariaDB、PostgreSQL | GO_VIEW_SQL_DB_NOT_SUPPORTED |
+| 1_003_000_003 | GoView SQL 查询不能在多数据源本地事务（@DSTransactional）中执行 | GO_VIEW_SQL_TRANSACTION_NOT_SUPPORTED |
+| 1_003_000_004 | GoView SQL 查询结果超过 {} 行，请缩小查询范围 | GO_VIEW_SQL_ROWS_EXCEED |
 | 1_003_001_000 | UReport2 报表模板不存在 | UREPORT2_FILE_NOT_EXISTS |
+| 1_003_002_001 | 数据已被他人修改，请刷新后重试 | AJ_DATA_VERSION_CONFLICT |
+| 1_003_002_029 | 数据源的编码和类型创建后不可修改 | AJ_DATA_SOURCE_IMMUTABLE |
+| 1_003_002_056 | 没有脚本权限（report:aj:data-set:script），不能新增、修改含 JS/Groovy 脚本的内容 | AJ_DATA_SET_SCRIPT_FORBIDDEN |
+| 1_003_002_169 | 导出 PDF 找不到可用的中文字体 | AJ_EXCEL_PDF_FONT_NOT_FOUND |
+| 1_003_002_191 | 分享链接已失效 | AJ_SHARE_LINK_INVALID |
 
-使用方式：
+> AJ-Report 域完整错误码清单（约 60 个，1_003_002_000~219）见 [api-ajreport.md](api-ajreport.md) 第 9 节。使用方式：
 
 ```java
 if (goViewProjectMapper.selectById(id) == null) {
@@ -118,9 +148,13 @@ if (goViewProjectMapper.selectById(id) == null) {
 if (file == null) {
     throw exception(UREPORT2_FILE_NOT_EXISTS);
 }
+// AJ-Report（数据源编码/类型不可改）
+if (ObjUtil.notEqual(dataSource.getCode(), reqVO.getCode())) {
+    throw exception(AJ_DATA_SOURCE_IMMUTABLE);
+}
 ```
 
-> 新增错误码时按子域顺延：GoView 域继续使用 `1_003_000_xxx`，UReport2 域使用 `1_003_001_xxx`；注意避开 system 的 `1_002` 段与 member 的 `1_004` 段。
+> 新增错误码时按子域顺延：GoView 域继续使用 `1_003_000_xxx`，UReport2 域使用 `1_003_001_xxx`，AJ-Report 域使用 `1_003_002_xxx`；注意避开 system 的 `1_002` 段与 member 的 `1_004` 段。
 
 ### 统一响应
 
@@ -135,8 +169,15 @@ if (file == null) {
 |-----|---------|------|
 | UREPORT2_QUERY | report:ureport:query | 查看：查看报表列表，预览、打印、导出已保存的报表 |
 | UREPORT2_DESIGN | report:ureport:design | 设计：新建、设计、保存、删除报表，配置数据源；包含查看权限的全部功能 |
+| AJ_DATA_SOURCE_UPDATE | report:aj:data-source:update | 数据源详情接口据此决定是否返回请求头、请求体等连接配置 |
+| AJ_DATA_SET_QUERY | report:aj:data-set:query | 导出大屏完整包（含数据集定义）需要 |
+| AJ_DATA_SET_CREATE | report:aj:data-set:create | 导入大屏（含数据集定义）需要 |
+| AJ_DATA_SET_UPDATE | report:aj:data-set:update | 没有脚本权限者修改数据集时，脚本未改动的测试预览需要 |
+| AJ_DATA_SET_SCRIPT | report:aj:data-set:script | 含 JS/Groovy 脚本的数据集操作、参数校验 |
+| AJ_DASHBOARD_SHARE | report:aj:dashboard:share | 创建大屏报表的分享（Service 内动态校验） |
+| AJ_EXCEL_SHARE | report:aj:excel:share | 创建 Excel 报表的分享（Service 内动态校验） |
 
-> `UReport2SecurityFilter` 使用上述常量做动态权限校验；`UReport2FileController` 的接口仍直接书写 `report:ureport:query`、`report:ureport:design` 字符串。GoView 相关权限（`report:go-view-project:*`、`report:go-view-data:*`）只在接口注解中使用，未收敛到常量类。
+> `UReport2SecurityFilter` 使用上述常量做动态权限校验；`UReport2FileController` 的接口仍直接书写 `report:ureport:query`、`report:ureport:design` 字符串。AJ 域接口上的 `@PreAuthorize` 直接书写 `report:aj:模块:动作` 字符串，Service 内动态校验（脚本权限、分享权限）使用常量。GoView 相关权限（`report:go-view-project:*`、`report:go-view-data:*`）只在接口注解中使用，未收敛到常量类。
 
 ## 扩展指南
 
@@ -145,7 +186,7 @@ if (file == null) {
 1. 在 dal/dataobject 下创建 DO 实体类，继承 BaseDO
 2. 在 dal/mysql 下创建 Mapper 接口，继承 BaseMapperX
 3. 在 controller/admin/vo 下创建请求/响应 VO
-4. 在 convert 下创建 Convert 接口（使用 MapStruct）
+4. Controller/Service 中使用 `BeanUtils.toBean` 做 DO/VO 转换（本模块已统一，不再建 MapStruct Convert）
 5. 在 service 下创建 Service 接口和实现类
 6. 在 controller/admin 下创建 Controller
 7. 在 enums/ErrorCodeConstants 添加错误码
@@ -171,6 +212,26 @@ public CommonResult<GoViewDataRespVO> getDataByEs(@Valid @RequestBody GoViewData
 }
 ```
 
+### 新增 AJ 数据源类型
+
+AJ 数据源类型由枚举 `AjDataSourceTypeEnum`（含 Family：JDBC/HTTP/MONGODB/REDIS 与表单字段定义）+ 字典 `report_aj_data_source_type`（控制名称、排序、启用）共同定义，新增类型步骤：
+
+1. 在 `AjDataSourceTypeEnum` 中新增枚举项（type、label、sort、Family、表单字段）；类型取值必须是枚举子集，字典只控制展示与启用
+2. JDBC 族类型由 `AjJdbcManager` 通用处理（需确认驱动依赖，如 SAP HANA 的 `com.sap.cloud.db.jdbc:ngdbc` 为 optional 依赖，需在 yudao-server 显式引入）
+3. 非 JDBC 族（HTTP/MONGODB/REDIS）需在对应 Executor（`AjHttpExecutor` 等）补充取数实现
+4. 种子 SQL 中向 `report_aj_data_source_type` 字典补充字典项
+
+### 新增 AJ 业务子域
+
+AJ-Report 域按「报表目录 + 子域内容」组织，新增子域（如图表联动配置）时：
+
+1. 在 `dal/dataobject/ajreport/{子域}` 创建 DO（继承 BaseDO，物理表含 tenant_id 列与 version 乐观锁列，标注 `@KeySequence`）
+2. 在 `dal/mysql/ajreport/{子域}` 创建 Mapper（继承 `BaseMapperX`）
+3. 在 `controller/admin/ajreport/{子域}` 创建 VO 与 Controller，权限标识统一 `report:aj:模块:动作`
+4. 在 `service/ajreport/{子域}` 创建 Service；写操作加 `@LogRecord`（常量集中在 `enums/LogRecordConstants`）
+5. 在 `enums/ErrorCodeConstants` 的 AJ-Report 段（`1_003_002_xxx`）内按小模块分段顺延错误码
+6. 涉及敏感字段的接口按「最少披露」原则处理（参考 data-source/simple-list 与 get 的脱敏做法）
+
 ### 扩展 UReport2 模板存储与缓存
 
 UReport2 通过自定义 `ReportProvider` 把模板读写落到数据库，通过 `ReportDefinitionCache` 在多实例间保持一致。扩展时注意以下约定：
@@ -189,6 +250,7 @@ UReport2 通过自定义 `ReportProvider` 把模板读写落到数据库，通�
 - 项目创建时默认状态为未发布（status=1），需手动发布
 - 「我的项目」列表按 `creator` 过滤；但详情、更新、删除接口只校验存在性、未校验归属，存在水平越权（见 [pitfalls.md](pitfalls.md) 2.2）
 - 积木报表集成时需注意 Token 传递，通过 customApiHeader 方法处理
+- 单测断言错误码与提示：提示带运行时信息（数据库驱动、脚本引擎报错）的场景用框架 test starter 的 `AssertUtils.assertServiceExceptionCode(executable, errorCode)` 只校验错误码，返回的 `ServiceException` 可继续断言提示片段；固定文案场景仍用 `assertServiceException`（码 + 提示全量比对）。AJ 数据源执行器、数据集服务测试已按此拆分
 
 ## 模块依赖
 
@@ -206,7 +268,11 @@ UReport2 通过自定义 `ReportProvider` 把模板读写落到数据库，通�
 | jimureport-spring-boot-starter | 管理在父 POM | 积木报表核心依赖，提供报表设计器 |
 | jimubi-spring-boot-starter | 管理在父 POM | 积木仪表盘/大屏设计器 |
 | ureport2-spring-boot-starter（cn.iocoder.ureport2） | 2.0.1（yudao-dependencies 管理） | UReport2 中国式报表设计器、预览、导出；JDK8 适配分支 |
-| yudao-spring-boot-starter-redis | 框架管理 | UReport2 模板版本号缓存（StringRedisTemplate） |
+| groovy | 管理在父 POM | AJ 数据集的 Groovy（javaBean）数据转换（本进程执行） |
+| pdfbox | 管理在父 POM | AJ Excel 报表导出 PDF |
+| mongodb-driver-sync | Spring Boot 管理（optional） | AJ MongoDB 数据源只读文档查询；需要时在 yudao-server 引入 |
+| com.sap.cloud.db.jdbc:ngdbc | 管理在父 POM（optional） | AJ SAP HANA 数据源驱动（SAP Developer License） |
+| yudao-spring-boot-starter-redis | 框架管理 | UReport2 模板版本号缓存（StringRedisTemplate）、AJ 分享码输错计数 |
 | spring-boot-starter-jdbc | Spring Boot 管理 | JdbcTemplate 数据源查询 |
 | mapstruct | 管理在父 POM | 对象转换 |
 
@@ -223,10 +289,10 @@ UReport2 通过自定义 `ReportProvider` 把模板读写落到数据库，通�
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/controller/admin/goview/GoViewDataController.java | 数据查询 HTTP 接口 |
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/framework/jmreport/config/JmReportConfiguration.java | 积木报表配置类 |
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/framework/jmreport/core/service/JmReportTokenServiceImpl.java | 积木报表 Token 认证适配器 |
-| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/enums/ErrorCodeConstants.java | 错误码定义（GoView + UReport2） |
-| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/enums/PermissionConstants.java | 权限标识常量（report:ureport:query/design） |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/enums/ErrorCodeConstants.java | 错误码定义（GoView + UReport2 + AJ-Report） |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/enums/LogRecordConstants.java | 操作日志常量（AJ 域 19 处 @LogRecord） |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/enums/PermissionConstants.java | 权限标识常量（report:ureport:* 与 report:aj:* 动态校验用） |
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/dal/mysql/goview/GoViewProjectMapper.java | 项目数据访问 Mapper |
-| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/convert/goview/GoViewProjectConvert.java | 对象转换器（MapStruct） |
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/controller/admin/ureport2/UReport2FileController.java | UReport2 模板列表/删除接口 |
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/service/ureport2/UReport2FileServiceImpl.java | UReport2 模板保存/删除与版本号发布 |
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/dal/dataobject/ureport2/UReport2FileDO.java | UReport2 模板实体（TenantBaseDO） |
@@ -236,7 +302,15 @@ UReport2 通过自定义 `ReportProvider` 把模板读写落到数据库，通�
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/framework/ureport2/core/provider/UReport2DatabaseReportProvider.java | 数据库 ReportProvider（db: 前缀） |
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/framework/ureport2/core/cache/UReport2ReportDefinitionCache.java | 多实例模板缓存 |
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/framework/ureport2/core/web/UReport2SecurityFilter.java | /ureport/** 登录、租户、权限分级校验 |
-| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/framework/ureport2/core/util/UReport2FileNameUtils.java | 模板名称规范化 |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/framework/ureport2/core/util/UReport2FileNameUtils.java | 模板名称规范化与 db: 前缀处理 |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/controller/admin/ajreport/report/AjReportController.java | AJ 报表目录 HTTP 接口（7 个端点） |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/controller/admin/ajreport/dashboard/AjDashboardController.java | AJ 大屏 HTTP 接口（详情/保存/取数/导出/导入） |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/controller/admin/ajreport/dataset/AjDataSetController.java | AJ 数据集 HTTP 接口（CRUD/测试预览/导入导出/脚本校验） |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/controller/admin/ajreport/datasource/AjDataSourceController.java | AJ 数据源 HTTP 接口（CRUD/连接测试/类型表单） |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/controller/admin/ajreport/share/AjShareAccessController.java | AJ 匿名分享访问 HTTP 接口（@PermitAll + @TenantIgnore） |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/framework/ajreport/config/AjReportProperties.java | AJ 配置类（yudao.report.ajreport.*） |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/framework/ajreport/core/datasource/AjDataSourceExecutor.java | AJ 数据源取数执行器（按 Family 路由） |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/framework/ajreport/core/cache/AjDataSetResultCache.java | AJ 数据集结果内存缓存（不走 Redis） |
 
 ## 领域模型
 
@@ -272,7 +346,7 @@ UReport2 通过自定义 `ReportProvider` 把模板读写落到数据库，通�
 | controller | HTTP 接口层，提供 REST API | GoViewProjectController（大屏项目管理接口）、GoViewDataController（数据查询接口，SQL/HTTP）、UReport2FileController（UReport2 模板列表/删除） |
 | service | 业务逻辑层 | GoViewProjectService/GoViewProjectServiceImpl（项目管理业务逻辑）、GoViewDataService/GoViewDataServiceImpl（数据查询业务逻辑）、UReport2FileService/UReport2FileServiceImpl（UReport2 模板与版本号） |
 | dal | 数据访问层 | GoViewProjectMapper（项目数据访问）、GoViewProjectDO（项目实体）、UReport2FileMapper（模板数据访问）、UReport2FileDO（模板实体）、UReport2FileVersionRedisDAO（版本号 Redis） |
-| convert | 对象转换层 | GoViewProjectConvert（DO/VO 对象转换，MapStruct）；UReport2 直接使用 `BeanUtils.toBean` |
+| convert | 对象转换层 | 统一使用 `BeanUtils.toBean` 做 DO/VO 转换（原 `convert` 包已删除：GoViewProjectConvert 删除、ajreport 占位 package-info 删除） |
 | framework | 框架集成层 | JmReportConfiguration、JmReportTokenServiceImpl、JmOnlDragExternalServiceImpl、UReport2Configuration、UReport2DatabaseReportProvider、UReport2ReportDefinitionCache、UReport2SecurityFilter、UReport2SessionRequestWrapper、UReport2ErrorLogRequestWrapper、SecurityConfiguration（各桥接类职责详见 [README](README.md) 与 [api-ureport2.md](api-ureport2.md)） |
 
 ### 设计原则与设计模式补充
@@ -287,7 +361,7 @@ UReport2 通过自定义 `ReportProvider` 把模板读写落到数据库，通�
 | 策略模式 | 支持多种数据源查询策略（SQL、HTTP），可扩展新数据源 |
 | 数据源抽象 | 默认使用 JdbcTemplate，支持切换至 ClickHouse 等大数据引擎 |
 | 策略模式（查询入口） | 应用位置：GoViewDataController，支持 getDataBySQL、getDataByHttp 多种数据查询策略 |
-| 转换器模式 | 应用位置：GoViewProjectConvert，使用 MapStruct 实现 DO 与 VO 之间的转换 |
+| 转换器模式 | 应用位置：全部 Controller/Service 使用 `BeanUtils.toBean` 实现 DO 与 VO 之间的转换（原 GoViewProjectConvert（MapStruct）已删除） |
 | 适配器模式（UReport2） | 应用位置：UReport2DatabaseReportProvider，实现 UReport2 的 `ReportProvider`，把模板读写适配到数据库 |
 | 缓存一致性模式 | 应用位置：UReport2ReportDefinitionCache，本地缓存模板定义 + Redis 版本号比对，实现多实例缓存失效 |
 | 请求包装器模式 | 应用位置：UReport2SessionRequestWrapper（稳定 Session 编号）、UReport2ErrorLogRequestWrapper（异常日志脱敏） |

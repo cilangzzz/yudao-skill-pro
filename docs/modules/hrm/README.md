@@ -30,7 +30,7 @@
 | 考勤管理 | 考勤组（班次/打卡点/WiFi/扣罚规则）、节假日、打卡记录（GPS/WiFi 校验）、请假审批（对接 BPM）、月度考勤统计与导出 | HrmAttendanceGroupDO、HrmAttendanceClockDO、HrmAttendanceLeaveDO |
 | 薪资管理 | 薪资配置/薪资组/薪资项/计税规则/调薪模板、员工薪资档案与定薪调薪、月度工资表核算与导入、工资条发放与阅读状态 | HrmSalaryEmployeeInfoDO、HrmSalaryMonthRecordDO、HrmSalarySlipDO |
 | 社保管理 | 社保方案与参保项目、员工参保信息、月度社保表（首月/次月创建，三个写操作共用全局 Redisson 分布式锁跨租户互斥）、员工月度参保项目调整与停缴 | HrmInsuranceSchemeDO、HrmInsuranceMonthRecordDO |
-| 绩效管理 | 考核模板/结果模板、绩效计划（启动/评分/面谈/归档/终止）、员工绩效考核与多阶段评分、申诉、绩效归档，结果可同步薪资系数 | HrmPerformancePlanDO、HrmPerformanceAssessmentDO |
+| 绩效管理 | 考核模板/结果模板、绩效计划（启动/评分/面谈/归档/终止）、员工绩效考核与多阶段评分（评分类型：直接输入 / 完成率）、申诉、绩效归档，结果可同步薪资系数 | HrmPerformancePlanDO、HrmPerformanceAssessmentDO |
 | 工作台 | HR 工作台与团队工作台的统计摘要和日历 | 无独立 DO（聚合查询） |
 | 员工自助门户 | 员工端（portal）自助：档案查看/更新、打卡、请假、查工资条/社保、绩效任务处理与申诉 | 复用各域 DO |
 | 操作日志 | 查询 HRM 业务操作日志（转发 system 模块 OperateLogApi） | 无本地 DO |

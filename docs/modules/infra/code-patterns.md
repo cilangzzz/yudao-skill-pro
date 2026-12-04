@@ -29,9 +29,11 @@ public class FileController {
     @Operation(summary = "上传文件")
     public CommonResult<String> uploadFile(@Valid FileUploadReqVO uploadReqVO) throws Exception {
         MultipartFile file = uploadReqVO.getFile();
-        byte[] content = IoUtil.readBytes(file.getInputStream());
-        return success(fileService.createFile(content, file.getOriginalFilename(),
-                uploadReqVO.getDirectory(), file.getContentType()));
+        // 边读边写到文件存储器，不把整个文件读入内存
+        try (InputStream content = file.getInputStream()) {
+            return success(fileService.createFile(content, file.getSize(), file.getOriginalFilename(),
+                    uploadReqVO.getDirectory(), file.getContentType()));
+        }
     }
 }
 ```
@@ -55,7 +57,7 @@ public class XxxServiceImpl implements XxxService {
 }
 ```
 
-示例（FileServiceImpl，文件上传的核心流程：处理参数 → 生成路径 → 上传存储 → 落库）：
+示例（FileServiceImpl，流式上传的核心流程：处理参数 → 探测类型 → 生成路径 → 流式上传存储 → 落库）：
 
 ```java
 @Service
@@ -66,14 +68,15 @@ public class FileServiceImpl implements FileService {
     private FileMapper fileMapper;
 
     @Override
-    public String createFile(byte[] content, String name, String directory, String type) {
-        // 1. 处理参数
-        // 2. 生成上传路径
+    public String createFile(InputStream content, long size, String name, String directory, String type) {
+        // 1. 处理参数：name 为空时先写临时文件计算 SHA-256，再从临时文件上传
+        // 2. 只读文件头部探测真实 MIME 类型（mark/reset 后流不丢失头部）
+        // 3. 生成上传路径
         String path = generateUploadPath(name, directory);
-        // 3. 上传到文件存储器
+        // 4. 边读边写到文件存储器
         FileClient client = fileConfigService.getMasterFileClient();
-        String url = client.upload(content, path, type);
-        // 4. 保存到数据库
+        String url = client.upload(content, size, path, type);
+        // 5. 保存到数据库
         fileMapper.insert(new FileDO()...);
         return url;
     }
@@ -124,11 +127,49 @@ public interface FileMapper extends BaseMapperX<FileDO> {
 - 成功：`CommonResult.success(data)`
 - 失败：`throw exception(ErrorCode)`
 
+### SSE 推送（框架 yudao.sse 能力）
+
+框架在 `yudao-spring-boot-starter-websocket` 中新增 `framework/sse` 包（v2026.11 同步到 JDK8），提供 SSE 长连接推送，与 WebSocket 推送并存。infra 是该能力的演示域与对外 API 提供方。
+
+**框架侧行为**（`cn.iocoder.yudao.framework.sse.*`）：
+
+- 连接建立/关闭：starter 的 `SseController` 提供裸路径 `{yudao.sse.path:/infra/sse}/connect`、`/close`（不带 `/admin-api` 前缀，管理端与用户端共用，走 `TokenAuthenticationFilter` 认证）；`yudao.sse.enable` 默认 `false`，开启后才装配。
+- 消息发送：业务模块通过 infra 的 `SseSenderApi`（封装 framework `SseMessageSender`）发送，支持三种定位方式：`connectionId`（`sse:` 开头）、`userType + userId`、`userType` 广播；`messageType` 即 SSE 的 `event` 名，`messageContent` 为 JSON 字符串。
+- 集群广播：`yudao.sse.sender-type` 可选 `local`（默认，仅本节点）/`redis`/`rocketmq`/`kafka`/`rabbitmq`，配置结构与 WebSocket 的 sender 对应（`yudao.sse.sender-xxx.*`）。
+- 运维参数：心跳 `heartbeatInterval`（默认 25s，需小于 Nginx 等代理空闲超时）、连接超时 `emitterTimeout`（默认 30min，到期由客户端按 `retry` 重连）、发送锁超时 `sendTimeout`（默认 3s，慢客户端跳过本条）、连续失败 `maxSendFailures`（默认 3 次断开）。
+- 租户隔离：消息按发送时的 `TenantContextHolder.getTenantId()` 随事件下发，投递时只投给同租户连接；租户为空表示系统级广播。userType/tenantId 取自登录用户，不接受请求参数，防止跨租户订阅。
+
+```java
+// 其它模块消费 SseSenderApi 的标准写法（参考 system 的 NoticeController）
+@Resource
+private SseSenderApi sseSenderApi;
+
+// 通知公告保存后向管理端在线用户推送（messageType 与前端监听的 event 名一致）
+sseSenderApi.sendObject(UserTypeEnum.ADMIN.getValue(), "notice-push", notice);
+```
+
+```java
+// infra 模块内的演示域：SseController（get-config / send-demo），与 starter 的 SseController 是两个类
+// 发送前先判断功能开关：yudao.sse.enable=false 时 SseMessageSender 未装配（字段判空），SseSenderApi 静默 no-op（详见 pitfalls 8.1）
+if (sseMessageSender == null) {
+    throw exception0(NOT_IMPLEMENTED.getCode(), "SSE 未开启，请配置 yudao.sse.enable=true");
+}
+// 未指定接收人时（toUserId 为 null），发送给所有管理员
+return success(sseMessageSender.send(null, UserTypeEnum.ADMIN.getValue(), reqVO.getToUserId(),
+        DEMO_MESSAGE_TYPE, JsonUtils.toJsonString(content)));
+```
+
+**WebSocket 推送的同步变更**：`WebSocketSenderApi` 底层的 `AbstractWebSocketMessageSender` 改用 `WebSocketPushMessage` 载体，发送时补全 `eventId`、`tenantId`、`timestamp`；本节点投递时按消息租户过滤（指定 `sessionId` 的跨租户投递会被拒绝，广播按消息租户切换上下文后匹配），WebSocket 连接握手也支持可选 `&clientId=` 参数（同一客户端重连替换旧连接，格式同 SSE：1-64 位字母数字下划线中划线）。
+
+### SSE / 流式接口的异常响应（GlobalExceptionContentTypeResolver）
+
+框架 web starter 新增异常 Content-Type 预处理器：SSE 流式接口（`Accept: text/event-stream` 且不接受任何 JSON 类型）抛异常时，若未提交响应则预设 `application/json`，保证 `GlobalExceptionHandler` 能正常返回 `CommonResult`，而不是因内容协商失败转发到 `/error` 被 Spring Security 误判为 401。业务模块自建 SSE/流式接口（如 AI 会话流）遇到「异常返回 401 而非错误 JSON」时，先检查是否属于该场景，无需自行处理 Content-Type。
+
 ## 扩展指南
 
 ### 新增文件存储类型
 
-1. **创建配置类**：在 `framework/file/core/client/` 下创建 `XxxFileClientConfig` 实现 `FileClientConfig`
+1. **创建配置类**：在 `framework/file/core/client/` 下创建 `XxxFileClientConfig` 实现 `FileClientConfig`，**并显式注册进 `FileClientConfig` 的 `@JsonSubTypes` 白名单**——否则配置 JSON 无法反序列化（`infra_file_config.config` 解析时抛「未知的 FileClientConfig 类型」）
 
 ```java
 @Data
@@ -137,6 +178,9 @@ public class XxxFileClientConfig implements FileClientConfig {
     private String accessKey;
     private String secretKey;
 }
+
+// 同步在 FileClientConfig 的 @JsonSubTypes 中注册：
+@JsonSubTypes.Type(value = XxxFileClientConfig.class, name = "cn.iocoder.yudao.module.infra.framework.file.core.client.xxx.XxxFileClientConfig")
 ```
 
 2. **创建客户端类**：创建 `XxxFileClient` 继承 `AbstractFileClient<XxxFileClientConfig>`
@@ -158,6 +202,11 @@ public class XxxFileClient extends AbstractFileClient<XxxFileClientConfig> {
     }
 
     @Override
+    public String upload(InputStream content, long size, String path, String type) {
+        // 实现流式上传逻辑（边读边写；DB 等无法流式的存储器可退化为整体读入）
+    }
+
+    @Override
     public void delete(String path) {
         // 实现删除逻辑
     }
@@ -165,6 +214,11 @@ public class XxxFileClient extends AbstractFileClient<XxxFileClientConfig> {
     @Override
     public byte[] getContent(String path) {
         // 实现获取内容逻辑
+    }
+
+    @Override
+    public InputStream getStream(String path) {
+        // 实现打开文件流逻辑，由调用方关闭；文件不存在时部分客户端返回 null
     }
 }
 ```
@@ -201,12 +255,13 @@ XXX(30, XxxFileClientConfig.class, XxxFileClient.class);
 - **文件上传路径规范**：使用 `generateUploadPath()` 方法生成唯一路径；默认启用日期前缀（yyyyMMdd），时间戳后缀默认关闭（`PATH_SUFFIX_TIMESTAMP_ENABLE` 静态开关可调整），避免文件名冲突
 - **文件类型白名单**：图片、文档、音视频等按内容嗅探类型命中 `ALLOWED_FILE_TYPES`；`.bin` 等固件走 `ALLOWED_BINARY_EXTENSIONS` 双条件校验（后缀 + 内容为 `application/octet-stream`）
 - **多数据库方言 SQL**：手写 Mapper SQL 涉及行数限制、日期格式化、分批限量删除时，复用框架的 `SqlDialectUtils`（如 `deleteBatchByLessThan`），不要硬编码 `LIMIT` 等 MySQL 语法；日志清理 SQL 已按此方式改造
-- **数据库类型识别归类**：`JdbcUtils.getDbType(url)` 已把 PostgreSQL 兼容的原生驱动统一归为 PostgreSQL 处理（瀚高 `jdbc:highgo:`、openGauss/MogDB `jdbc:opengauss:`、华为 GaussDB `jdbc:gaussdb:`，需 PG 兼容模式建库），复用其序列主键、Quartz、代码生成等适配；神通 OSCAR 已纳入支持（主键策略同 PostgreSQL，用 `nextval('序列名')`）。代码生成等按 `DbType` 分支的逻辑不要自行解析 URL 判断库型，统一走 `JdbcUtils`
+- **数据库类型识别归类**：`JdbcUtils.getDbType(url)` 已把 PostgreSQL 兼容的原生驱动统一归为 PostgreSQL 处理（瀚高 `jdbc:highgo:`、openGauss/MogDB `jdbc:opengauss:`、华为 GaussDB `jdbc:gaussdb:`，需 PG 兼容模式建库），复用其序列主键、Quartz、代码生成等适配；神通 OSCAR 已纳入支持（主键策略同 PostgreSQL，用 `nextval('序列名')`）。代码生成等按 `DbType` 分支的逻辑不要自行解析 URL 判断库型，统一走 `JdbcUtils`；MariaDB（`jdbc:mariadb:`）现已单独识别为 `DbType.MARIADB`（`DbTypeEnum.MARIA_DB` 的 find_in_set 方言与 MySQL 一致，SQL 方言保持原样的库型清单也已纳入），使用 MySQL 驱动连接时仍按 MySQL 处理
 - **代码生成方言**：菜单 SQL 模板按数据源 URL 解析的 `DbType` 分支输出（MySQL/OceanBase、Oracle/DM/OSCAR、PostgreSQL/KingbaseES、SQL Server），新增数据库支持时同步扩展 `sql.vm`
 - **文件配置缓存**：使用 Guava LoadingCache 缓存 FileClient，避免频繁查询数据库，支持异步刷新
 - **代码生成同步**：使用 `syncCodegenFromDB()` 同步数据库表结构变更，保持代码生成定义与数据库一致
 - **定时任务幂等**：`JobHandler.execute()` 应实现幂等性，避免重复执行产生副作用
 - **错误日志追踪**：通过 `traceId` 关联 API 访问日志和错误日志，便于问题排查
+- **访问日志脱敏**：框架 `ApiAccessLogFilter` 的默认敏感字段已扩充（新增 `refresh_token`、`oldPassword/newPassword`、`secret/clientSecret`、`apiKey/apiSecret`、`accessKey/accessSecret`、`privateKey(privatePassphrase)` 等），访问日志入库、控制台打印、错误日志 requestParams 三个出口统一脱敏；`@ApiAccessLog.sanitizeKeys` 可追加业务敏感字段（注解现已支持标在 Controller 类上，方法级优先）；脱敏失败丢弃原文而非回传，避免敏感值进日志
 
 ## 模块依赖
 
@@ -245,9 +300,11 @@ XXX(30, XxxFileClientConfig.class, XxxFileClient.class);
 | yudao-module-infra/src/main/java/cn/iocoder/yudao/module/infra/service/codegen/CodegenServiceImpl.java | 代码生成服务实现 |
 | yudao-module-infra/src/main/java/cn/iocoder/yudao/module/infra/service/codegen/inner/CodegenEngine.java | 代码生成引擎，模板渲染核心 |
 | yudao-module-infra/src/main/java/cn/iocoder/yudao/module/infra/service/codegen/inner/CodegenBuilder.java | 代码生成对象构建器 |
+| yudao-module-infra/src/main/java/cn/iocoder/yudao/module/infra/service/codegen/inner/CodegenHelper.java | 代码生成模板 Helper，绑定到 vm 模板的 codegenHelper 变量（集合字段判断、组件按需导入等通用逻辑） |
 | yudao-module-infra/src/main/java/cn/iocoder/yudao/module/infra/service/db/DatabaseTableServiceImpl.java | 数据库表结构解析（MyBatis-Plus Generator），含神通 OSCAR TEXT 类型转换 |
 | yudao-module-infra/src/main/java/cn/iocoder/yudao/module/infra/service/job/JobServiceImpl.java | 定时任务服务实现，Quartz 集成 |
 | yudao-module-infra/src/main/java/cn/iocoder/yudao/module/infra/api/file/FileApi.java | 文件 API 接口，供其他模块调用 |
+| yudao-module-infra/src/main/java/cn/iocoder/yudao/module/infra/api/sse/SseSenderApi.java | SSE 发送 API 接口，封装 framework SseMessageSender（关闭时静默 no-op） |
 | yudao-module-infra/src/main/java/cn/iocoder/yudao/module/infra/enums/ErrorCodeConstants.java | 错误码常量定义 |
 
 ## 领域模型
@@ -276,7 +333,7 @@ XXX(30, XxxFileClientConfig.class, XxxFileClient.class);
 
 | 层 | 职责 | 组件 |
 |----|------|------|
-| api | 模块间 API 接口，供其他模块调用 | FileApi（文件上传）、ConfigApi（配置获取）、WebSocketSenderApi（WebSocket 消息发送） |
+| api | 模块间 API 接口，供其他模块调用 | FileApi（文件上传、预签名读取）、ConfigApi（配置获取）、WebSocketSenderApi（WebSocket 消息发送）、SseSenderApi（SSE 消息发送） |
 | controller | HTTP 接口层，提供 RESTful API | admin/codegen、admin/file、admin/job、admin/logger、admin/config、admin/db、admin/redis、admin/demo（代码生成示例 Demo01/Demo02/Demo03）、app/file（App 端文件上传） |
 | service | 业务逻辑层 | codegen（CodegenService、CodegenBuilder、CodegenEngine）、file（FileService、FileConfigService）、job（JobService、JobLogService）、logger（ApiAccessLogService、ApiErrorLogService）、config（ConfigService）、db（DataSourceConfigService、DatabaseTableService） |
 | dal | 数据访问层 | dataobject（DO 实体类定义）、mysql（MyBatis Mapper 接口） |
@@ -290,7 +347,7 @@ XXX(30, XxxFileClientConfig.class, XxxFileClient.class);
 
 | 原则 | 说明 |
 |------|------|
-| 多态配置 | FileClientConfig 使用 Jackson `@JsonTypeInfo` 实现多态序列化，配置类与存储类型一一对应，`infra_file_config.config` 字段以 JSON 反序列化为具体配置实现 |
+| 多态配置 | FileClientConfig 使用 Jackson `@JsonTypeInfo(Id.NAME)` + `@JsonSubTypes` 显式注册 5 种配置类实现多态反序列化（不按输入加载任意类，`@class` 值仍为完整类名以兼容存量数据），配置类与存储类型一一对应，`infra_file_config.config` 字段以 JSON 反序列化为具体配置实现 |
 | 缓存优化 | FileClient 使用 Guava LoadingCache 实现 10 秒异步刷新，避免频繁查询数据库（应用位置：FileConfigServiceImpl） |
 
 ### 表关系（ER）

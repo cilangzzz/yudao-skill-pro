@@ -41,9 +41,10 @@
 
 **业务逻辑**:
 1. 请求进入后由 starter 回调 `JmReportTokenServiceImpl` 完成 Token 校验与登录用户注入。
-2. 字典、分类树、用户/部门字典等扩展数据通过 `IOnlDragExternalService` 回调获取（见 3.1，当前为占位实现）。
+2. 字典、分类树、用户/部门字典等扩展数据通过 `IOnlDragExternalService` 回调获取（见 3.1，当前为接口默认实现）。
 3. 设计器操作日志通过 `addLog` 回调记录（见 3.1，当前为空实现）。
 4. 超管用户获得 `getPermissions` 返回的全部权限指令（drag 仪表盘 18 个 + jmreport 积木报表 33 个，共 51 个，见 2.5），普通用户由积木自身权限体系控制。
+5. 积木扫描到的 `IJimuAiAssistantService` 实现由 `JmReportAiAssistantRegistryPostProcessor` 兼容处理：Spring AI 2.x（无 OpenAiApi）环境下替换为「未配置」实现（见 4.1），避免启动失败。
 
 ## 2. 认证桥接回调（JmReportTokenServiceImpl）
 
@@ -68,7 +69,7 @@
 2. 否则调用私有方法 `buildLoginUserByToken(token)`：token 为空返回 null。
 3. 置 `TenantContextHolder.setIgnore(true)` 忽略租户，调用 `OAuth2TokenCommonApi#checkAccessToken(token)` 校验 accessToken（参考 TokenAuthenticationFilter 的认证逻辑）。
 4. 校验通过则构建 `LoginUser`（userId、userType、tenantId、scopes），并通过 `SecurityFrameworkUtils.setLoginUser` 写入请求上下文。
-5. 恢复租户上下文：`setIgnore(false)` 并 `setTenantId(user.getTenantId())`（参考 TenantContextWebFilter 的逻辑，避免后续数据库查询因缺租户报错）。
+5. 恢复租户上下文：`setIgnore(false)` 并 `setTenantId(user.getTenantId())`（参考 TenantContextWebFilter 的逻辑，避免后续数据库查询因缺租户报错）；租户 ignore 标志的恢复放在 `finally` 中——无论认证成功或失败，都恢复进入方法前的 ignore 状态，认证失败不再残留 `setIgnore(true)`（见 [pitfalls.md](pitfalls.md) 1.2）。
 6. 校验过程抛出 `ServiceException` 则忽略（认证失败），最终返回 false。
 
 ### 2.2 用户编号回调 getUsername
@@ -107,7 +108,7 @@
 **业务逻辑**:
 1. 从 Spring Security 上下文取 `LoginUser`，为 null 返回 null（`/jmreport/**` 纯前端地址不走 `buildLoginUserByToken` 逻辑）。
 2. 设置租户上下文 `TenantContextHolder.setTenantId(loginUser.getTenantId())`。
-3. 调用 `PermissionCommonApi#hasAnyRoles(userId, RoleCodeEnum.SUPER_ADMIN.getCode())` 判断是否超管；是则返回 `{"admin"}`（映射为积木报表管理员），否则返回 null。
+3. 调用 `PermissionCommonApi#hasAnyRoles(userId, RoleCodeEnum.SUPER_ADMIN.getCode())` 判断是否超管；是则返回 `{"admin"}`（映射为积木报表管理员，指令清单收敛为常量 `SUPER_ADMIN_PERMISSIONS` 并以 `clone()` 返回，防止调用方修改共享数组），否则返回 null。
 
 ### 2.4 租户编号回调 getTenantId
 
@@ -155,19 +156,20 @@
 **响应**: `org.springframework.http.HttpHeaders`（附加了 yudao 认证头的请求头）
 
 **业务逻辑**:
-1. 从当前 `HttpServletRequest` 读取积木系统 Token 头 `X-Access-Token`。
-2. 将其转换为 yudao 认证头 `{tokenHeader}: Bearer {token}`（头名取 `SecurityProperties.getTokenHeader()`，格式复用 `SecurityFrameworkUtils.AUTHORIZATION_BEARER`）。
-3. 返回 `HttpHeaders`，积木 API 数据集据此向后端接口透传 Token 完成认证。
+1. 无请求上下文、或当前请求的 `X-Access-Token` 为空白时，直接返回空 `HttpHeaders`（不再拼出 `Bearer null` 之类的无效认证头）。
+2. 从当前 `HttpServletRequest` 读取积木系统 Token 头 `X-Access-Token`。
+3. 将其转换为 yudao 认证头 `{tokenHeader}: Bearer {token}`（头名取 `SecurityProperties.getTokenHeader()`，格式复用 `SecurityFrameworkUtils.AUTHORIZATION_BEARER`）。
+4. 返回 `HttpHeaders`，积木 API 数据集据此向后端接口透传 Token 完成认证。
 
 ## 3. 仪表盘外部扩展服务（JmOnlDragExternalServiceImpl）
 
-实现类 `cn.iocoder.yudao.module.report.framework.jmreport.core.service.JmOnlDragExternalServiceImpl`，实现积木仪表盘接口 `org.jeecg.modules.drag.service.IOnlDragExternalService`，由 `JmReportConfiguration` 注册为 Bean（`@Primary`，源码注释标注"暂时注释：可以按需实现后打开"）。
+实现类 `cn.iocoder.yudao.module.report.framework.jmreport.core.service.JmOnlDragExternalServiceImpl`，实现积木仪表盘接口 `org.jeecg.modules.drag.service.IOnlDragExternalService`，由 `JmReportConfiguration` 注册为 Bean（`@Bean + @Primary`，方法名 `jmOnlDragExternalService2`）——**已恢复注册生效**，积木仪表盘的字典/日志回调现在实际走该实现。
 
-### 3.1 字典与日志扩展回调（占位实现）
+### 3.1 字典与日志扩展回调（接口默认实现）
 
 - **路径**: 回调方法，无 HTTP 路径
 - **权限**: 已认证
-- **说明**: 为积木仪表盘设计器提供字典与操作日志的外部数据源扩展点，当前全部为接口默认空实现，按需扩展。
+- **说明**: 为积木仪表盘设计器提供字典与操作日志的外部数据源扩展点，当前全部为接口默认空实现（Bean 已生效，可直接在其中对接 yudao 体系）。
 
 **请求参数（方法入参汇总）**:
 
@@ -184,9 +186,9 @@
 **响应**: `List<DragDictModel>`（字典类方法）／void（日志方法）
 
 **业务逻辑**:
-1. 全部 7 个方法直接调用 `IOnlDragExternalService` 接口的 default 实现（`super` 调用），即占位空逻辑。
-2. 字典类方法尚未对接 yudao 字典体系（`system_dict`），日志类方法尚未对接 yudao 操作日志。
-3. 官方参考实现为 jimureport-example 的 `JimuDragExternalServiceImpl` 与 JeecgBoot 的 `JimuDragExternalServiceImpl`，可按需补充真实逻辑。
+1. 全部 7 个方法直接调用 `IOnlDragExternalService` 接口的 default 实现（`super` 调用），即默认空逻辑。
+2. 字典类方法尚未对接 yudao 字典体系（`system_dict`），日志类方法尚未对接 yudao 操作日志；需要时直接在本类实现（Bean 已注册生效，无需修改 `JmReportConfiguration`）。
+3. 官方参考实现为 jimureport-example 的 `JimuDragExternalServiceImpl` 与 JeecgBoot 的 `JimuDragExternalServiceImpl`。
 
 ## 4. 配置类（非端点，集成入口）
 
@@ -197,7 +199,8 @@
 **业务逻辑**:
 1. `@ComponentScan(basePackages = "org.jeecg.modules.jmreport")` 扫描积木报表包，注册 starter 内全部 Controller / Service Bean（即第 1 节端点的来源）。
 2. 注册 `JmReportTokenServiceI` Bean → `JmReportTokenServiceImpl`，注入 `OAuth2TokenCommonApi`、`PermissionCommonApi`、`SecurityProperties`。
-3. 注册 `JmOnlDragExternalServiceImpl` Bean（`@Primary`，按需启用）。
+3. 注册 `JmOnlDragExternalServiceImpl` Bean（`@Bean + @Primary`，已启用生效）。
+4. 注册 `JmReportAiAssistantRegistryPostProcessor` + `JmReportAiAssistantDisabledServiceImpl`：Spring AI 2.x（无 OpenAiApi）环境下，把积木扫描到的 `IJimuAiAssistantService` 实现替换为「未配置」实现（`isConfigured()` 返回 false，调用 AI 的方法抛 `JimuReportException`），避免积木内置 AI 助手依赖 Spring AI 1.x 导致启动失败；普通报表/大屏不依赖它，不受影响。
 
 ### 4.2 SecurityConfiguration（reportAuthorizeRequestsCustomizer）
 
@@ -215,6 +218,8 @@ Report 模块安全配置，位于 `framework/security/config/`。
 | 错误码段 | 常量 | 消息 | 归属域 |
 |---------|------|------|--------|
 | 1_003_000_000 | GO_VIEW_PROJECT_NOT_EXISTS | GoView 项目不存在 | GoView 域，见 api-goview-project.md |
+| 1_003_000_002~004 | GO_VIEW_SQL_* | GoView SQL 查询加固系列（数据库不支持 / 本地事务 / 行数超限） | GoView 域，见 api-goview-data.md |
 | 1_003_001_000 | UREPORT2_FILE_NOT_EXISTS | UReport2 报表模板不存在 | UReport2 域，见 api-ureport2.md |
+| 1_003_002_000~219 | AJ_* | AJ-Report 域错误码（按小模块分段） | AJ-Report 域，见 api-ajreport.md |
 
 积木报表集成域未定义错误码；Token 校验失败复用 yudao OAuth2 体系抛出的 `ServiceException`（如 accessToken 无效/过期），由 `GlobalExceptionHandler`（`@Order(0)`，优先于积木默认异常处理器）统一处理。

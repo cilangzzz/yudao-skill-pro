@@ -29,13 +29,13 @@
 
 ## 3. 积分相关
 
-### 3.1 积分余额不足时静默跳过，调用方无法感知失败
+### 3.1 积分余额不足：下单抵扣（ORDER_USE）已改为抛异常回滚，其余业务类型仍静默跳过
 
-**问题**: `MemberPointRecordServiceImpl#createPointRecord` 中，Java 层预计算 `totalPoint < 0` 时只 `log.error(USER_POINT_NOT_ENOUGH)` 后直接 `return`——不抛异常、不扣积分、不写流水。管理后台"更新积分"（`MemberUserController#updateUserPoint`，`MemberUserUpdatePointReqVO.point` 允许负数）调整负积分遇到余额不足时，接口仍返回 `success(true)` 假成功。类似地，`MemberPointApiImpl#addPoint` 在 bizType 非法时也只 `log.error` 后 `return`，而 `reducePoint` 同场景却抛 `POINT_RECORD_BIZ_NOT_SUPPORT`，加/扣行为不对称。
+**问题**: `MemberPointRecordServiceImpl#createPointRecord` 中，Java 层预计算 `totalPoint < 0` 时的行为按业务类型区分：**bizType 为 ORDER_USE（下单抵扣积分）时直接抛 `USER_POINT_NOT_ENOUGH`（1_004_001_003），使订单事务一起回滚**（否则并发下单时，后一笔订单未扣到积分却下单成功）；其余业务类型（如取消订单扣除已赠送积分）保持原逻辑——只 `log.error(USER_POINT_NOT_ENOUGH)` 后直接 `return`，不抛异常、不扣积分、不写流水，调用方无法感知失败。管理后台"更新积分"（`MemberUserController#updateUserPoint`，`MemberUserUpdatePointReqVO.point` 允许负数）调整负积分遇到余额不足时，接口仍返回 `success(true)` 假成功。类似地，`MemberPointApiImpl#addPoint` 在 bizType 非法时也只 `log.error` 后 `return`，而 `reducePoint` 同场景却抛 `POINT_RECORD_BIZ_NOT_SUPPORT`，加/扣行为不对称。
 
-**原因**: "静默跳过"只发生在 Java 预检 `totalPoint < 0` 这一条分支；真正抛 `USER_POINT_NOT_ENOUGH` 的是 `memberUserService.updateUserPoint` 返回 false（`updatePointDecr` 更新行数为 0）。而 `updatePointDecr` 的 UPDATE 已带 `point >= 扣减额` 条件，因此**并发下余额已被其他请求扣走时，后到的请求会抛 1_004_001_003 使整个事务回滚**；只有非并发的预检不足才会被静默跳过。
+**原因**: 下单抵扣走 `MemberPointApi#reducePoint` → `createPointRecord`，与订单在同一事务内，抛异常可整体回滚；而取消订单扣积分属于"补偿型"操作，积分不足时若抛异常反而会阻断主流程，故保持静默跳过。真正由 SQL 兜底抛 `USER_POINT_NOT_ENOUGH` 的是 `memberUserService.updateUserPoint` 返回 false（`updatePointDecr` 更新行数为 0）的路径，UPDATE 已带 `point >= 扣减额` 条件，**并发下余额已被其他请求扣走时同样抛 1_004_001_003 回滚**。
 
-**解决**: 外部调用（如订单积分抵扣 `MemberPointApi#reducePoint`）前自行校验用户余额；或修改 `createPointRecord`，将 `totalPoint < 0` 分支也改为抛出 `USER_POINT_NOT_ENOUGH`，统一语义。
+**解决**: 下单抵扣积分不足时，调用方（mall-trade）捕获 `1_004_001_003` 按业务失败提示用户；其余静默跳过场景（如取消订单扣积分）无需处理，但依赖该路径做严格扣减的业务需自行校验余额。
 
 ### 3.2 积分扣减的余额校验与扣减非原子（SQL 已保证不会扣成负数）
 

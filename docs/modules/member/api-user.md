@@ -23,6 +23,7 @@
 | status | Byte | 是 | @NotNull | 状态（0 开启 / 1 禁用） |
 | email | String | 否 | @Email、@Size(max=50) | 邮箱 |
 | nickname | String | 是 | @NotNull | 用户昵称 |
+| introduction | String | 否 | @Size(max=500) | 个人简介（长度不能超过 500 个字符） |
 | avatar | String | 否 | @URL | 头像（必须 URL 格式） |
 | name | String | 否 | 无 | 用户真实姓名 |
 | sex | Integer | 否 | 无 | 用户性别 |
@@ -113,6 +114,7 @@
 | status | Byte | 状态 |
 | email | String | 邮箱 |
 | nickname | String | 用户昵称 |
+| introduction | String | 个人简介（≤500 字符） |
 | avatar | String | 头像 |
 | name | String | 用户姓名 |
 | sex | Integer | 用户性别 |
@@ -148,9 +150,11 @@
 |-----|------|-----|---------|------|
 | pageNo | Integer | 否 | 无（继承 PageParam） | 页码，从 1 开始 |
 | pageSize | Integer | 否 | 无（继承 PageParam） | 每页条数 |
+| id | Long | 否 | 无 | 会员编号（精确匹配） |
 | mobile | String | 否 | 无 | 手机号（模糊匹配） |
 | email | String | 否 | 无 | 邮箱（模糊匹配） |
 | nickname | String | 否 | 无 | 用户昵称（模糊匹配） |
+| status | Integer | 否 | 无 | 状态（精确匹配，CommonStatusEnum） |
 | loginDate | LocalDateTime[] | 否 | @DateTimeFormat(yyyy-MM-dd HH:mm:ss) | 最后登录时间区间 |
 | createTime | LocalDateTime[] | 否 | @DateTimeFormat(yyyy-MM-dd HH:mm:ss) | 创建时间区间 |
 | tagIds | List\<Long> | 否 | 无 | 会员标签编号列表（FIND_IN_SET 命中任一即返回） |
@@ -159,6 +163,38 @@
 
 **响应**: CommonResult\<PageResult\<MemberUserRespVO>>，列表元素字段同 [2.1 获得会员用户](#21-获得会员用户) 的响应表
 
-**业务逻辑**: 1. 组装查询条件分页查询会员表：mobile/email/nickname LIKE、loginDate/createTime BETWEEN、levelId/groupId 等值、tagIds 以 FIND_IN_SET 匹配逗号分隔的 tag_ids 字段，按 id 倒序 2. 结果为空时返回空分页 3. 汇总结果中所有 tagIds，批量查询会员标签 4. 批量查询结果中涉及的会员等级与用户分组 5. 转换为 MemberUserRespVO 并批量返显 tagNames、levelName、groupName
+**业务逻辑**: 1. 组装查询条件分页查询会员表：id/status 等值、mobile/email/nickname LIKE、loginDate/createTime BETWEEN、levelId/groupId 等值、tagIds 以 FIND_IN_SET 匹配逗号分隔的 tag_ids 字段，按 id 倒序 2. 结果为空时返回空分页 3. 汇总结果中所有 tagIds，批量查询会员标签 4. 批量查询结果中涉及的会员等级与用户分组 5. 转换为 MemberUserRespVO 并批量返显 tagNames、levelName、groupName
+
+**错误码**: 无（纯查询）
+
+### 2.3 获得可选择的会员分页
+
+- **路径**: GET /member/user/select-page
+- **权限**: member:user:query
+- **说明**: 获得可选择的会员分页（供后台选择器组件使用），强制只返回启用状态的会员，仅返回精简字段
+
+**请求参数 (MemberUserPageReqVO)**: 同 [2.2 获得会员用户分页](#22-获得会员用户分页)（继承 PageParam；Controller 内强制 `status = 启用`，前端传值不生效）
+
+**响应**: CommonResult\<PageResult\<MemberUserRespVO>>，元素仅填充精简字段：
+
+| 字段 | 类型 | 说明 |
+|-----|------|------|
+| id | Long | 会员编号 |
+| nickname | String | 用户昵称 |
+| avatar | String | 头像 |
+
+**业务逻辑**: 1. 将分页参数的 status 强制置为启用（CommonStatusEnum.ENABLE）后复用 getUserPage 分页查询 2. 转换为仅含 id/nickname/avatar 的精简 VO 返回
+
+### 2.4 根据编号获得已选会员
+
+- **路径**: GET /member/user/select-list
+- **权限**: member:user:query
+- **说明**: 按编号列表批量查询已选会员（回显选择器已选项），仅返回精简字段
+
+**请求参数**: 无（Query 参数 `ids`：List\<Long>，必填，会员编号列表，@Size(max=1000) 上限 1000 个）
+
+**响应**: CommonResult\<List\<MemberUserRespVO>>，元素字段同 [2.3](#23-获得可选择的会员分页) 的精简响应表（id/nickname/avatar）
+
+**业务逻辑**: 1. 按编号列表批量查询会员 2. 转换为仅含 id/nickname/avatar 的精简 VO 返回（不校验会员是否存在、不过滤状态）
 
 **错误码**: 无（纯查询）

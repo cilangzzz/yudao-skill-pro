@@ -104,6 +104,37 @@
 2. 按 `status`（精确）、`type`（精确）、`reason`（模糊 like）、`createTime`（区间 between）条件动态拼接查询。
 3. 按 `id` 倒序分页返回 `PageResult<BpmOALeaveDO>`，再转换为 `PageResult<BpmOALeaveRespVO>`。
 
+### 1.4 更新请假申请
+
+- **路径**: PUT /bpm/oa/leave/update
+- **权限**: bpm:oa-leave:create（复用创建权限）
+- **说明**: 修改审批中的请假申请；审批结果由之后的【通过】处理。
+
+**请求参数 (BpmOALeaveUpdateReqVO)**:
+
+| 字段 | 类型 | 必填 | 校验规则 | 说明 |
+|-----|------|------|---------|------|
+| id | Long | 是 | @NotNull | 请假表单主键 |
+| type | Integer | 否 | 无 | 请假类型，为 null 时不修改 |
+| reason | String | 否 | @AssertTrue（非 null 时不能为空白） | 原因，为 null 时不修改 |
+| startTime | LocalDateTime | 否 | @DateTimeFormat(yyyy-MM-dd HH:mm:ss) | 请假的开始时间，为 null 时不修改 |
+| endTime | LocalDateTime | 否 | @DateTimeFormat(yyyy-MM-dd HH:mm:ss)、@AssertTrue（开始/结束时间都传时结束需不早于开始） | 请假的结束时间，为 null 时不修改 |
+
+**响应**: CommonResult&lt;Boolean&gt;（固定 true）。
+
+**业务逻辑**:
+1. 校验请假申请存在（OA_LEAVE_NOT_EXISTS），且处于审批中（status 为 RUNNING 且 processInstanceId 非空，流程实例从请假单读取、不使用前端参数），否则抛 OA_LEAVE_UPDATE_NOT_ALLOWED（1_009_001_002）。
+2. 四个可改字段全为 null 时直接返回。
+3. 修改了开始/结束时间时：只修改其一时用另一个的原值补齐，校验结束时间不早于开始时间，重新计算请假天数 `day` 并同步写入流程变量（`day` 用于条件分支）。
+4. 按"状态为 RUNNING"条件更新（`updateByIdAndStatus`），防止流程结束后仍被并发修改；更新行数为 0 时抛 OA_LEAVE_UPDATE_NOT_ALLOWED。
+5. 有流程变量变更时调用 `BpmProcessInstanceApi.updateProcessInstanceVariables` 同步到流程实例。
+
+**错误码**:
+
+| 错误码 | 说明 |
+|-------|------|
+| 1_009_001_002 | 请假申请不能修改，原因：不在审批中 |
+
 ## 附：流程结果回写机制（非 HTTP 端点）
 
 `BpmOALeaveStatusListener` 继承 `BpmProcessInstanceStatusEventListener`，监听流程定义 Key 为 `oa_leave` 的流程实例状态事件：

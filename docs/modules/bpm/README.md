@@ -32,7 +32,7 @@
 | 流程监听器 | 任务/执行监听器配置（类、表达式、委托 Bean 三种形式） | BpmProcessListenerDO |
 | 流程定义 | 流程定义分页查询、挂起状态过滤、发起权限过滤 | BpmProcessDefinitionInfoDO |
 | 流程实例 | 发起、取消（发起人/管理员）、审批详情、下一节点预测、BPMN 视图、打印数据 | BpmProcessDefinitionInfoDO |
-| 流程任务 | 待办/已办/全部任务分页，审批通过/不通过、退回、委派、转派、加减签、抄送、撤回 | BpmTaskStatusEnum |
+| 流程任务 | 待办/已办/全部/退回修改中任务分页，审批通过/不通过、退回（支持「从当前节点审批」）、重新提交、委派、转派、加减签、抄送、撤回 | BpmTaskStatusEnum |
 | 实例抄送 | 任务抄送记录查询（抄送人视角分页） | BpmProcessInstanceCopyDO |
 | 流程评论 | 按流程实例维度发布与查看评论（基于 Flowable Comment 机制） | — |
 | OA 请假示例 | 自建业务表接入工作流的完整演示（创建申请 → 发起实例 → 状态回写） | BpmOALeaveDO |
@@ -131,9 +131,9 @@
 | /bpm/process-instance/get | GET | 获得指定流程实例 | bpm:process-instance:query |
 | /bpm/process-instance/cancel-by-start-user | DELETE | 用户取消流程实例 | bpm:process-instance:cancel |
 | /bpm/process-instance/cancel-by-admin | DELETE | 管理员取消流程实例 | bpm:process-instance:cancel-by-admin |
-| /bpm/process-instance/get-approval-detail | GET | 获得审批详情 | bpm:process-instance:query |
+| /bpm/process-instance/get-approval-detail | GET | 获得审批详情 | bpm:process-instance:query 或 bpm:task:query |
 | /bpm/process-instance/get-next-approval-nodes | GET | 获取下一个执行的流程节点 | bpm:process-instance:query |
-| /bpm/process-instance/get-bpmn-model-view | GET | 获取流程实例的 BPMN 模型视图 | bpm:process-instance:query |
+| /bpm/process-instance/get-bpmn-model-view | GET | 获取流程实例的 BPMN 模型视图 | bpm:process-instance:query 或 bpm:task:query |
 | /bpm/process-instance/get-print-data | GET | 获得流程实例的打印数据 | bpm:process-instance:query |
 
 ### 流程实例抄送 (BpmProcessInstanceCopyController)
@@ -154,6 +154,8 @@
 | /bpm/task/reject | PUT | 不通过任务 | bpm:task:update |
 | /bpm/task/list-by-return | GET | 获取所有可退回的节点 | bpm:task:update |
 | /bpm/task/return | PUT | 退回任务 | bpm:task:update |
+| /bpm/task/revision-page | GET | 获取退回修改中的任务分页（【待我修改】） | bpm:task:query |
+| /bpm/task/resubmit | PUT | 退回修改后重新提交 | bpm:task:update 或 bpm:process-instance:query |
 | /bpm/task/delegate | PUT | 委派任务 | bpm:task:update |
 | /bpm/task/transfer | PUT | 转派任务 | bpm:task:update |
 | /bpm/task/create-sign | PUT | 加签（before 前加签 / after 后加签） | bpm:task:update |
@@ -174,6 +176,7 @@
 | 接口路径 | HTTP方法 | 说明 | 权限标识 |
 |---------|---------|------|---------|
 | /bpm/oa/leave/create | POST | 创建请假申请（同时发起流程实例） | bpm:oa-leave:create |
+| /bpm/oa/leave/update | PUT | 更新请假申请（仅审批中可改） | bpm:oa-leave:create |
 | /bpm/oa/leave/get | GET | 获得请假申请 | bpm:oa-leave:query |
 | /bpm/oa/leave/page | GET | 获得请假申请分页 | bpm:oa-leave:query |
 
@@ -199,9 +202,9 @@
 | 策略模式 | framework/flowable/core/candidate/strategy（`BpmTaskCandidateStrategy` 接口 + 16 个实现，如 Role/Post/UserGroup/DeptMember/DeptLeader/FormUser/Expression 等） | 按不同规则计算任务审批人，`BpmTaskCandidateInvoker` 按枚举路由到对应策略 |
 | 模板方法模式 | candidate/strategy/dept/`AbstractBpmTaskCandidateDeptLeaderStrategy` | 抽取"部门负责人"类策略的公共层级查找逻辑，子类只实现差异步骤 |
 | 工厂模式 | framework/flowable/core/behavior/`BpmActivityBehaviorFactory`（继承 Flowable DefaultActivityBehaviorFactory） | 接管用户任务 Behavior 与多实例 Behavior 的创建，注入自定义分配逻辑 |
-| 策略模式 | service/task/trigger（`BpmTrigger` 接口 + `BpmSyncHttpRequestTrigger`/`BpmHttpCallbackTrigger`/`BpmFormUpdateTrigger`/`BpmFormDeleteTrigger`） | 流程节点触发时按触发类型分发到 HTTP 请求/回调或表单联动处理 |
+| 策略模式 | framework/flowable/core/trigger（`BpmTrigger` 接口 + `BpmSyncHttpRequestTrigger`/`BpmHttpCallbackTrigger`/`BpmFormUpdateTrigger`/`BpmFormDeleteTrigger`） | 流程节点触发时按触发类型分发到 HTTP 请求/回调或表单联动处理 |
 | 观察者模式 | api/event（`BpmProcessInstanceStatusEvent` + `BpmProcessInstanceStatusEventListener` 抽象监听器） | 流程实例状态变更后发布 Spring 事件，CRM/OA/HRM 模块订阅后回写业务单据状态 |
-| 事件监听模式 | framework/flowable/core/listener（`BpmProcessInstanceEventListener`、`BpmTaskEventListener`）与 service/task/listener（`BpmUserTaskListener`、`BpmCallActivityListener`） | 监听 Flowable 引擎实例/任务事件，维护扩展状态、超时提醒与抄送；service/message（`BpmMessageService`）负责审批短信通知 |
+| 事件监听模式 | framework/flowable/core/listener（`BpmProcessInstanceEventListener`、`BpmTaskEventListener`、`BpmUserTaskListener`、`BpmCallActivityListener`） | 监听 Flowable 引擎实例/任务事件，维护扩展状态、超时提醒与抄送；service/message（`BpmMessageService`）负责审批短信通知 |
 
 ## 配置项
 
@@ -252,7 +255,7 @@
 
 | API接口 | 方法 | 消费方 |
 |--------|------|-------|
-| BpmProcessInstanceApi | createProcessInstance（创建流程实例）、cancelProcessInstanceByStartUser（发起人取消） | crm（CrmContractServiceImpl、CrmReceivableServiceImpl）、oa（各申请单 Service）、hrm（HrmAttendanceLeaveServiceImpl） |
+| BpmProcessInstanceApi | createProcessInstance（创建流程实例）、cancelProcessInstanceByStartUser（发起人取消）、updateProcessInstanceVariables（更新流程实例的流程变量） | crm（CrmContractServiceImpl、CrmReceivableServiceImpl）、oa（各申请单 Service）、hrm（HrmAttendanceLeaveServiceImpl） |
 | BpmProcessTaskApi | triggerTask（触发流程任务执行） | 内部扩展点（配合 HTTP 回调触发器） |
 | BpmProcessInstanceStatusEvent / BpmProcessInstanceStatusEventListener | 事件订阅（extends ApplicationListener） | crm（CrmContractStatusListener、CrmReceivableStatusListener）、oa（各申请单状态监听器）、hrm（HrmAttendanceLeaveStatusListener） |
 

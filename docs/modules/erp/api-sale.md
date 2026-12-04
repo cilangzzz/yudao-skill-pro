@@ -184,6 +184,53 @@
 1. 将 pageSize 置为 PAGE_SIZE_NONE，查询全部符合条件的客户。
 2. 使用 ExcelUtils 按 ErpCustomerRespVO 注解导出 Excel。
 
+### 1.8 获得客户导入模板
+
+- **路径**: GET /erp/customer/get-import-template
+- **权限**: 已认证（无 @PreAuthorize）
+- **说明**: 下载客户导入 Excel 模板（客户导入模板.xls），模板内置两条示例数据。
+
+**请求参数**: 无
+
+**响应**: Excel 文件流（ErpCustomerImportExcelVO 为模板行结构）
+
+**模板列**: 客户名称、联系人、手机号码、联系电话、电子邮箱、传真、纳税人识别号、税率、开户行、开户账号、开户地址、排序、状态（字典转换）、备注
+
+**业务逻辑**:
+1. 手工构造两条示例数据。
+2. ExcelUtils.write 输出模板文件。
+
+### 1.9 导入客户
+
+- **路径**: POST /erp/customer/import
+- **权限**: erp:customer:create
+- **说明**: 按 Excel 批量导入客户，按名称判重。
+
+**请求参数**: multipart/form-data
+
+| 参数 | 类型 | 必填 | 说明 |
+|-----|------|-----|------|
+| file | MultipartFile | 是 | Excel 文件（列结构同 1.8 模板） |
+| updateSupport | Boolean | 否 | 是否支持更新已存在名称的客户，默认 false |
+
+**响应**: CommonResult&lt;ErpImportRespVO&gt;
+
+| 字段 | 类型 | 说明 |
+|-----|------|------|
+| createNames | List&lt;String&gt; | 创建成功的客户名称数组 |
+| updateNames | List&lt;String&gt; | 更新成功的客户名称数组 |
+| failureNames | Map&lt;String, String&gt; | 导入失败集合，key 为客户名称（或行号），value 为失败原因 |
+
+**业务逻辑**:
+1. ExcelUtils.read 解析为 ErpCustomerImportExcelVO 列表。
+2. 调用 importCustomerList(list, updateSupport)：整方法 @Transactional，空列表抛 1_030_700_000（导入列表不能为空）；逐行校验名称必填、状态为空默认启用；按名称判重（selectByName），已存在且 updateSupport=false 记入 failureNames「客户已存在」，已存在且 updateSupport=true 走更新；单行失败 catch ServiceException 记入 failureNames 后继续处理后续行（逐行等值查询，避免 IN 超 1000）。
+
+**错误码**:
+
+| 错误码 | 说明 |
+|-------|------|
+| 1_030_700_000 | 导入列表不能为空 |
+
 ## 2. 销售订单（ErpSaleOrderController）
 
 ### 2.1 创建销售订单
@@ -445,6 +492,47 @@ Item 结构：
 **业务逻辑**:
 1. 将 pageSize 置为 PAGE_SIZE_NONE，查询全部符合条件的订单并完成与分页一致的数据拼接。
 2. 使用 ExcelUtils 按 ErpSaleOrderRespVO 注解导出 Excel。
+
+### 2.8 获得销售订单明细导入模板
+
+- **路径**: GET /erp/sale-order/get-import-template
+- **权限**: 已认证（无 @PreAuthorize）
+- **说明**: 下载销售订单明细导入 Excel 模板（销售订单明细导入模板.xls），模板内置一条示例。
+
+**请求参数**: 无
+
+**响应**: Excel 文件流（ErpSaleOrderItemImportExcelVO 为模板行结构）
+
+**模板列**: 产品条码、产品名称、规格、单位、产品单价、数量、税率（%）、备注
+
+**业务逻辑**:
+1. 手工构造一条示例数据。
+2. ExcelUtils.write 输出模板文件。
+
+### 2.9 导入销售订单明细
+
+- **路径**: POST /erp/sale-order/import
+- **权限**: erp:sale-order:create
+- **说明**: 解析销售订单明细 Excel 并返回解析结果行，**不写库**，由前端将返回 rows 回填到订单明细表单后再走创建/更新接口保存。
+
+**请求参数**: multipart/form-data
+
+| 参数 | 类型 | 必填 | 说明 |
+|-----|------|-----|------|
+| file | MultipartFile | 是 | Excel 文件（列结构同 2.8 模板） |
+| updateSupport | Boolean | 否 | 接口签名保留参数（默认 false），明细导入实际未使用 |
+
+**响应**: CommonResult&lt;ErpImportRespVO&gt; — 结构同采购订单明细导入（api-purchase.md 2.9）：明细导入返回 rows（ErpProductItemImportRespVO 列表）+ failureNames，不写库
+
+**业务逻辑**:
+1. ExcelUtils.read 解析为 ErpSaleOrderItemImportExcelVO 列表。
+2. 调用通用明细解析服务 ErpProductItemImportService.importItems(list)：订单类走税率模式，taxPrice = 产品总价 × 税率 / 100，产品单价为空时取产品采购价；产品条码必填，条码不存在或数量为空记入 failureNames；账面库存按产品汇总查询填充 stockCount。
+
+**错误码**:
+
+| 错误码 | 说明 |
+|-------|------|
+| 1_030_700_000 | 导入列表不能为空 |
 
 ## 3. 销售出库（ErpSaleOutController）
 
