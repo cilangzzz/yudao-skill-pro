@@ -55,9 +55,9 @@
 
 - **路径**: PUT `/infra/job/update`
 - **权限**: `infra:job:update`
-- **说明**: 修改任务配置（名称/处理器/CRON/重试等），仅开启状态的任务允许修改，并同步更新 Quartz。
+- **说明**: 修改任务配置（名称/CRON/重试等），仅开启状态的任务允许修改，并同步更新 Quartz；handlerName（Quartz Job key）不允许修改，沿用数据库原值。
 
-**请求参数 (JobSaveReqVO)**: 同 1.1（更新时 id 必传）
+**请求参数 (JobSaveReqVO)**: 同 1.1（更新时 id 必传；请求中的 handlerName 字段被忽略）
 
 **响应**: `CommonResult<Boolean>` —— 是否成功
 
@@ -65,9 +65,9 @@
 1. 校验 CRON 表达式合法性。
 2. 校验任务存在（不存在抛 JOB_NOT_EXISTS）。
 3. 校验任务状态为开启（NORMAL），暂停状态不允许修改，抛 JOB_UPDATE_ONLY_NORMAL_STATUS。
-4. 校验 JobHandler Bean 存在且实现 JobHandler 接口。
-5. 更新 JobDO（monitorTimeout 为空时补 0）。
-6. 调用 SchedulerManager.updateJob 更新 Quartz 中的处理器参数、CRON、重试配置。
+4. 按数据库原 handlerName 校验 JobHandler Bean 存在且实现 JobHandler 接口（不使用请求提交的 handlerName）。
+5. 更新 JobDO（monitorTimeout 为空时补 0），handlerName 沿用数据库原值——处理器名字是 Quartz Job 的 key，修改会导致调度器与数据库不一致。
+6. 调用 SchedulerManager.updateJob 以原 handlerName 更新 Quartz 中的处理器参数、CRON、重试配置。
 
 **错误码**:
 

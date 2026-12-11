@@ -17,8 +17,8 @@
 | 字段 | 类型 | 必填 | 校验规则 | 说明 |
 |-----|------|-----|---------|------|
 | accountSetId | Long | 是 | @NotNull | 账套编号 |
-| startMonth | String | 是 | @NotNull、@Pattern(`\d{4}-(0[1-9]|1[0-2])`) | 开始会计期间，格式 yyyy-MM |
-| endMonth | String | 是 | @NotNull、@Pattern(`\d{4}-(0[1-9]|1[0-2])`) | 结束会计期间，格式 yyyy-MM |
+| startMonth | String | 是 | @NotNull、@Pattern(`\d{4}-(0[1-9]\|1[0-2])`) | 开始会计期间，格式 yyyy-MM |
+| endMonth | String | 是 | @NotNull、@Pattern(`\d{4}-(0[1-9]\|1[0-2])`) | 结束会计期间，格式 yyyy-MM |
 | subjectId | Long | 否 | - | 科目编号（明细账/多栏账/数量金额明细账业务必传） |
 | startSubjectId | Long | 否 | - | 起始科目编号（总账/余额表按科目编码区间过滤） |
 | endSubjectId | Long | 否 | - | 结束科目编号（含其全部下级科目） |
@@ -32,8 +32,8 @@
 | 字段 | 类型 | 必填 | 校验规则 | 说明 |
 |-----|------|-----|---------|------|
 | accountSetId | Long | 是 | @NotNull | 账套编号 |
-| startMonth | String | 是 | @NotNull、@Pattern(`\d{4}-(0[1-9]|1[0-2])`) | 开始会计期间，格式 yyyy-MM |
-| endMonth | String | 是 | @NotNull、@Pattern(`\d{4}-(0[1-9]|1[0-2])`) | 结束会计期间，格式 yyyy-MM |
+| startMonth | String | 是 | @NotNull、@Pattern(`\d{4}-(0[1-9]\|1[0-2])`) | 开始会计期间，格式 yyyy-MM |
+| endMonth | String | 是 | @NotNull、@Pattern(`\d{4}-(0[1-9]\|1[0-2])`) | 结束会计期间，格式 yyyy-MM |
 | auxiliaryTypeId | Long | 是 | @NotNull | 辅助核算类别编号 |
 | subjectId | Long | 否 | - | 科目编号（不传时统计全部科目） |
 | auxiliaryItemId | Long | 否 | - | 辅助核算项目编号（明细账业务必传；余额表不传时统计全部项目） |

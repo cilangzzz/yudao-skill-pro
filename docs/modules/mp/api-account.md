@@ -16,7 +16,7 @@
 - **权限**: mp:account:create
 - **说明**: 创建一个新的公众号账号配置，校验 appId 全局唯一后入库并刷新本地缓存。
 
-**请求参数 (MpAccountCreateReqVO)**: 继承 MpAccountBaseVO
+**请求参数 (MpAccountCreateReqVO)**: 字段独立声明（本轮重构已删除 MpAccountBaseVO，无继承层）
 
 | 字段 | 类型 | 必填 | 校验规则 | 说明 |
 |-----|------|------|---------|------|
@@ -36,7 +36,7 @@
 
 **业务逻辑**:
 1. 校验 appId 全局唯一：忽略多租户隔离（TenantUtils.executeIgnore）查询同 appId 的账号，若已存在（新增场景或更新时 id 不一致）则抛出异常（复用 system 模块的 USER_USERNAME_EXISTS 错误码）。appId 全局不能重复，否则公众号回调无法识别归属账号。
-2. 通过 MpAccountConvert 将请求 VO 转换为 MpAccountDO，插入数据库。
+2. 通过 BeanUtils.toBean 将请求 VO 转换为 MpAccountDO（显式 setId(null)：更新请求继承了创建请求，运行时对象拷贝可能带上 id，创建时不使用），插入数据库。
 3. 调用 initLocalCache() 刷新本地账号缓存，并重建 MpServiceFactory 中的 WxMpService 客户端。
 4. 返回新账号的编号。
 
@@ -54,7 +54,7 @@
 - **权限**: mp:account:update
 - **说明**: 更新指定公众号账号的配置信息，校验存在性与 appId 唯一性后更新并刷新缓存。
 
-**请求参数 (MpAccountUpdateReqVO)**: 继承 MpAccountBaseVO
+**请求参数 (MpAccountUpdateReqVO)**: 继承 MpAccountCreateReqVO
 
 | 字段 | 类型 | 必填 | 校验规则 | 说明 |
 |-----|------|------|---------|------|
@@ -131,7 +131,7 @@
 |-----|------|------|---------|------|
 | id | Long | 是 | @RequestParam 必填 | 账号编号，示例 1024 |
 
-**响应**: CommonResult&lt;MpAccountRespVO&gt;，MpAccountRespVO 继承 MpAccountBaseVO
+**响应**: CommonResult&lt;MpAccountRespVO&gt;（字段独立声明，无 BaseVO 继承层）
 
 | 字段 | 类型 | 说明 |
 |-----|------|------|
@@ -148,7 +148,7 @@
 
 **业务逻辑**:
 1. 按 id 查询 MpAccountDO（不存在时返回 null，由前端处理）。
-2. 通过 MpAccountConvert 转换为 RespVO 返回。
+2. 通过 BeanUtils.toBean 转换为 RespVO 返回。
 
 ---
 
@@ -177,7 +177,7 @@
 
 **业务逻辑**:
 1. 组装分页与模糊查询条件，调用 MpAccountMapper.selectPage 查询分页结果。
-2. 通过 MpAccountConvert.convertPage 转换为 RespVO 分页对象返回。
+2. 通过 BeanUtils.toBean 转换为 RespVO 分页对象返回。
 
 ---
 
@@ -198,7 +198,7 @@
 
 **业务逻辑**:
 1. 调用 MpAccountMapper.selectList 查询全部账号。
-2. 通过 MpAccountConvert.convertList02 转换为精简 RespVO 列表返回。
+2. 通过 BeanUtils.toBean 转换为精简 RespVO 列表返回。
 
 ---
 

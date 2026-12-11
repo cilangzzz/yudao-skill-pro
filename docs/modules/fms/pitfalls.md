@@ -8,7 +8,7 @@
 
 **问题**: fms 所有 DO 只继承 `BaseDO`（代码里看不到 tenantId 字段），但建表 SQL 中每张表都有 `tenant_id bigint NOT NULL DEFAULT 0` 列，且唯一索引普遍包含 tenant_id（如 `UNIQUE (company_code, deleted, tenant_id)`）。在定时任务、MQ 消费、自建异步线程等无租户上下文的场景直接调用 fms Service 会抛异常。
 
-**原因**: 框架 `TenantDatabaseInterceptor.computeIgnoreTable`（yudao-spring-boot-starter-biz-tenant）只对两类表跳过租户过滤：继承 `TenantBaseDO` 的表、标注 `@TenantIgnore` 的表。fms DO 属于"两者皆非"，因此 MyBatis-Plus 租户插件会对全部 fms 表自动拼 `tenant_id = ?`；取租户值时调用 `TenantContextHolder.getRequiredTenantId()`，无上下文即抛错。fms 的数据隔离是"SQL 层 tenant_id + 业务层 account_set_id + fms_account_user 授权"双重机制。
+**原因**: 框架 `TenantDatabaseInterceptor.computeIgnoreTable`（yudao-spring-boot-starter-biz-tenant）按实体判断是否跳过租户过滤：非 MyBatis-Plus 管理的表直接跳过；继承 `TenantBaseDO` 的实体一律参与过滤（即使同时标注 `@TenantIgnore` 也不豁免）；其余实体只有标注 `@TenantIgnore` 才跳过。fms 的 DO 只继承 `BaseDO`，除两张模板表（见 1.2）标注 `@TenantIgnore` 豁免外，其余表 MyBatis-Plus 租户插件都会自动拼 `tenant_id = ?`；取租户值时调用 `TenantContextHolder.getRequiredTenantId()`，无上下文即抛错。fms 的数据隔离是"SQL 层 tenant_id + 业务层 account_set_id + fms_account_user 授权"双重机制。
 
 **解决**: 不要在 DO/Mapper 手写 tenant_id 条件（DO 无该字段，也不需要）；在非 Web 线程调用 fms Service 前必须用 `TenantUtils.execute(tenantId, ...)` 包裹补齐租户上下文；单测不走 Web 层时注意 mock 或设置 `TenantContextHolder`。跨租户查询（如预置模板）必须走 `@TenantIgnore` 表或在 `TenantContextHolder.isIgnore()` 下执行。
 
@@ -72,7 +72,7 @@
 
 **问题**: 凭证状态只有 `PENDING_REVIEW`（待审核）与 `APPROVED`（已审核）双向流转，其他目标状态抛 `VOUCHER_STATUS_INVALID`；批量审核时任何一张凭证状态不符，整批抛异常、无部分成功。结账生成的凭证不能编辑、审核或删除（`VOUCHER_CLOSING_GENERATED_NOT_EDITABLE`）。
 
-**原因**: `FmsVoucherServiceImpl#updateVoucherReviewStatus` 逐张校验 canApprove / canCancel（待审核→已审核、已审核→待审核），任一不符抛错；`validateClosingVoucherEditable` 在编辑、删除、审核入口统一拦截结账凭证。
+**原因**: `FmsVoucherServiceImpl#updateVoucherListReviewStatus` 逐张校验 canApprove / canCancel（待审核→已审核、已审核→待审核），任一不符抛错；`validateClosingVoucherEditable` 在编辑、删除、审核入口统一拦截结账凭证。
 
 **解决**: 需要修改结账生成的凭证时必须先反结账对应期间；调用批量审核接口时按"整批成功或整批失败"语义处理异常，不要假设部分成功。
 

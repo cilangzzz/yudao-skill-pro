@@ -118,7 +118,7 @@
 2. 幂等校验：若已支付且支付单号相同，直接返回；若已支付但支付单号不同，抛 WALLET_RECHARGE_UPDATE_PAID_PAY_ORDER_ID_ERROR；
 3. 绑定校验：充值记录未支付时，回调的 payOrderId 必须与充值记录绑定的 payOrderId 一致，否则抛 WALLET_RECHARGE_UPDATE_PAID_PAY_ORDER_ID_ERROR（防止其它支付应用中「相同商户订单号 + 相同金额」的支付单串单）；
 4. `validatePayOrderPaid` 校验支付单：存在（PAY_ORDER_NOT_FOUND）、状态为支付成功（WALLET_RECHARGE_UPDATE_PAID_PAY_ORDER_STATUS_NOT_SUCCESS）、金额与充值支付金额一致（WALLET_RECHARGE_UPDATE_PAID_PAY_PRICE_NOT_MATCH）、商户订单号匹配（WALLET_RECHARGE_UPDATE_PAID_PAY_ORDER_ID_ERROR）；
-5. 通过 `updateByIdAndPaid`（条件 payStatus = false 乐观更新）将充值记录置为已支付，记录支付时间与支付渠道，更新失败抛 WALLET_RECHARGE_UPDATE_PAID_STATUS_NOT_UNPAID；
+5. 通过 `updateByIdAndPayStatus`（条件 payStatus = false 乐观更新）将充值记录置为已支付，记录支付时间与支付渠道，更新失败抛 WALLET_RECHARGE_UPDATE_PAID_STATUS_NOT_UNPAID；
 6. 调用 `addWalletBalance(RECHARGE)` 增加钱包余额（金额为 支付金额 + 赠送金额），并生成「充值」类型流水；
 7. 异步发送微信小程序订阅消息（充值成功通知）；若支付渠道为微信小程序，还会调用 system 模块接口上传虚拟物品发货信息。
 

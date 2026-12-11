@@ -138,7 +138,7 @@
 2. 查询用户的角色 ID 列表；为空则直接返回仅含用户信息、空角色与空菜单的结果。
 3. 查询角色列表并移除状态为禁用的角色。
 4. 根据角色 ID 集合查询角色-菜单关联，得到菜单 ID 集合，再查询菜单列表并过滤掉被禁用的菜单。
-5. 通过 AuthConvert 将用户、角色、菜单拼装为 AuthPermissionInfoRespVO（含角色标识、权限标识、菜单树）返回。
+5. 通过 Controller 内私有方法 `buildPermissionInfo`/`buildMenuTree` 将用户、角色、菜单拼装为 AuthPermissionInfoRespVO（含角色标识、权限标识、菜单树）返回（原 AuthConvert 逻辑已内联，行为不变）。
 
 ### 1.5 注册用户
 

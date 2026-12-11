@@ -96,7 +96,7 @@ CONSTRAINT "uk_sku_id_warehouse_id" UNIQUE ("sku_id", "warehouse_id")
 
 **问题**: 想单独新增/修改/删除 SKU 时找不到接口——`WmsItemSkuController` 只有一个 `GET /page`（复用 `wms:item:query` 权限）。通过 `WmsItemController` 更新商品时，提交的 `skus` 数组是全量语义：不在数组里的旧 SKU 会被删除，若该 SKU 已有库存或出现在任何单据明细中，整个更新直接失败。
 
-**原因**: SKU 的写路径全部在 `WmsItemServiceImpl`（createItem/updateItem/deleteItem 调 `itemSkuService.createItemSkuList/updateItemSkuList/deleteItemSkuListByItemId`）。`WmsItemSkuServiceImpl#updateItemSkuList` 用 `diffList` 对比新旧列表，删除部分先过 `validateItemSkuUnused`：逐一检查 4 类单据明细 count（`getReceiptOrderDetailCountBySkuId` 等，命中抛 `ITEM_SKU_HAS_ORDER`）和库存 count（`getInventoryCountBySkuId`，命中抛 `ITEM_SKU_HAS_INVENTORY`）。新增 SKU 的 id 会被强制置 null 由数据库自增分配。
+**原因**: SKU 的写路径全部在 `WmsItemServiceImpl`（createItem/updateItem/deleteItem 调 `itemSkuService.createItemSkuList/updateItemSkuList/deleteItemSkuByItemId`）。`WmsItemSkuServiceImpl#updateItemSkuList` 用 `diffList` 对比新旧列表，删除部分先过 `validateItemSkuUnused`：逐一检查 4 类单据明细 count（`getReceiptOrderDetailCountBySkuId` 等，命中抛 `ITEM_SKU_HAS_ORDER`）和库存 count（`getInventoryCountBySkuId`，命中抛 `ITEM_SKU_HAS_INVENTORY`）。新增 SKU 的 id 会被强制置 null 由数据库自增分配。
 
 **解决**: 维护 SKU 一律走商品保存接口并提交完整 `skus` 数组；想"停用"而不是删除被引用的 SKU，只能修改名称/价格字段，把它从数组里去掉会触发删除校验。
 

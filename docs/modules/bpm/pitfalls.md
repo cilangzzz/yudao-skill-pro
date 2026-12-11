@@ -202,10 +202,10 @@ FlowableUtils.execute(entity.getTenantId(), () -> taskUpdateService.processTaskC
 
 **解决**: 已修复，无需处理；自定义多实例 Behavior 时同样应使用 `getVariableLocal` 读取 collection，避免流程实例级同名变量干扰。
 
-### 9.5 审批超时【自动跳转】的部署期校验在 JDK8 兼容分支中缺失
+### 9.5 审批超时【自动跳转】的部署期校验（已在本分支启用）
 
-**问题**: 按 upstream v2026.11 行为，BPMN 设计器流程配置超时【自动跳转】应无法部署（1_009_002_011），SIMPLE 模型保存时跳转目标无效应报错（1_009_002_010），流程图与 SIMPLE 模型不一致应部署失败（1_009_002_012）；本仓库当前部署/保存时不报错，无效配置要到运行时超时才暴露。
+**问题**: upstream 06d62ed5b7 曾在 JDK17 分支为模型保存/部署增加审批超时【自动跳转】的部署期校验，本仓库 JDK8 兼容分支在同步合并（742436cf20、06c364cf4b）时丢弃了这段逻辑，导致无效配置要到运行时超时才暴露。
 
-**原因**: upstream 06d62ed5b7 在 `BpmModelServiceImpl` 中新增了 `validateSimpleModel` / `validateSimpleModelButtons` / `validateSimpleModelTimeoutJumpMatch` 及 BPMN 侧的超时跳转边界事件校验；本仓库同步 JDK8 兼容分支的合并（742436cf20、06c364cf4b）保留 JDK8 版本的 `BpmModelServiceImpl` 时把这段校验丢弃了，但 `ErrorCodeConstants` 中 1_009_002_010/011/012 三个常量与 `BpmModelDeployFlowableTest` 的对应测试用例被保留——当前分支跑该测试类会失败。
+**现状**: v2026.12 同步已把该校验回补进 `BpmModelServiceImpl`：`saveModel` / `updateSimpleModel` 保存 SIMPLE 模型前调用 `validateSimpleModel`（跳转目标节点无效抛 1_009_002_010）与 `validateSimpleModelButtons`（遍历校验所有节点操作按钮）；`deployModel` 对 SIMPLE 设计器校验 SIMPLE 模型与 BPMN 流程图的超时自动跳转配置一致（`validateSimpleModelTimeoutJumpMatch`，抛 1_009_002_012），对 BPMN 设计器直接拒绝超时自动跳转边界事件（抛 1_009_002_011）。三个错误码已从「已定义、未抛出」转为实际抛出。
 
-**解决**: 两条路任选：① 从 upstream 06d62ed5b7 回补 `BpmModelServiceImpl` 的校验方法（纯校验逻辑，无 JDK17 语法依赖，可直接回移植）；② 暂不回补，则在建模规范上禁止把超时执行动作配成【自动跳转】，或接受运行时 `jumpTaskWhenTimeout` 的静默兜底（见 9.2）。三个错误码常量暂为"已定义、未抛出"状态。
+**解决**: 已修复，无需处理；仍注意运行时 `jumpTaskWhenTimeout` 会复核 `SimpleModelUtils.isValidTimeoutJump`，不满足时静默不跳转（见 9.2）。

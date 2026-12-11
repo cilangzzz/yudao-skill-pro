@@ -143,7 +143,7 @@
 **业务逻辑**:
 1. 校验迭代存在。
 2. 校验当前用户对项目有编辑权限，且项目处于进行中状态。
-3. 事务内先调用 `clearWorkItemIterationId` 解除该迭代下所有工作项的迭代归属。
+3. 事务内先调用 `updateWorkItemListIterationIdToNullByIterationId` 解除该迭代下所有工作项的迭代归属。
 4. 再删除迭代记录。
 
 **错误码**:

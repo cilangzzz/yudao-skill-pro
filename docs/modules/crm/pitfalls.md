@@ -91,7 +91,7 @@ CRM 模块没有使用 Spring Security 的 `@PreAuthorize` 做数据级权限，
 
 **问题**: ① 修改 `putCustomerPool(CrmCustomerDO)` 内部步骤顺序（比如把删数据权限提到最前）后，公海掉落开始报"没有权限"；② `receiveCustomer` 领取公海后联系人的负责人没有跟着设置，和掉落时的联动不对称。
 
-**原因**: ① 该方法为 protected + `@Transactional`（源码注释："需要 protected 修饰，因为需要在事务中调用"），依赖 `getSelf()` 代理调用才开事务；方法内顺序为：`updateOwnerUserIdById` 置空负责人 → `contactService.updateOwnerUserIdByCustomerId` 联动联系人 → 最后 `permissionService.deletePermission(..., OWNER)`，源码注释明确"需要放在 contactService 后面，不然【客户】数据权限已经被删除，无法操作"（后续调用要靠 OWNER 权限过 `@CrmPermission` 校验）；② `receiveCustomer` 中处理关联联系人的位置留有 `TODO @芋艿：要不要处理关联的联系人？？？`（`CrmCustomerServiceImpl` 第 432 行），尚未实现。
+**原因**: ① 该方法为 protected + `@Transactional`（源码注释："需要 protected 修饰，因为需要在事务中调用"），依赖 `getSelf()` 代理调用才开事务；方法内顺序为：`updateOwnerUserIdById` 置空负责人 → `contactService.updateContactOwnerUserIdByCustomerId` 联动联系人 → 最后 `permissionService.deletePermissionByBizAndLevel(..., OWNER)`，源码注释明确"需要放在 contactService 后面，不然【客户】数据权限已经被删除，无法操作"（后续调用要靠 OWNER 权限过 `@CrmPermission` 校验）；② `receiveCustomer` 中处理关联联系人的位置留有 `TODO @芋艿：要不要处理关联的联系人？？？`（`CrmCustomerServiceImpl` 第 429 行），尚未实现。
 
 **解决**: 保持既有顺序不动；批量掉落 `autoPutCustomerPool` 逐客户 `try/catch(Throwable)` 且外层故意不加事务（部分成功设计），扩展时不要在循环外包一层 `@Transactional`，否则一个客户失败会回滚整批；如需联系人跟随领取，需自行补齐 TODO 处逻辑。
 
@@ -151,11 +151,11 @@ CRM 模块没有使用 Spring Security 的 `@PreAuthorize` 做数据级权限，
 
 ### 6.2 Mapper 查询的两个隐蔽细节：DO 类型混用与 selectOne 重名
 
-**问题**: ① `CrmCustomerMapper#selectCountByFollow` 中条件误写为 `CrmClueDO::getFollowUpStatus`（而非 `CrmCustomerDO`），目前因为两个 DO 的列名相同恰好能跑，一旦任何一方改列名即崩；② `selectByCustomerName` 用 `selectOne`，库里存在同名客户时抛 `TooManyResultsException`——客户导入是 check-then-insert 且无唯一约束兜底，并发导入可产生重名。
+**问题**: ① Mapper 条件引用 DO 类型时容易张冠李戴——历史上 `CrmCustomerMapper#selectCountByFollow` 误写为 `CrmClueDO::getFollowUpStatus`、`CrmReceivableMapper#selectCountByAudit` 误写为 `CrmContractDO::getAuditStatus`，两处均已修复（现分别引用 `CrmCustomerDO::getFollowUpStatus`、`CrmReceivableDO::getAuditStatus`），但由于 lambda 列名解析只看属性对应的列名、不校验实体归属，只要列名相同就照样能跑，这是二开中最容易复制的隐性坑；② `selectByName` 用 `selectOne`，库里存在同名客户时抛 `TooManyResultsException`——客户导入是 check-then-insert 且无唯一约束兜底，并发导入可产生重名。
 
-**原因**: ① lambda 列名解析只看属性对应的列名，不校验实体归属；② `importCustomerList` 用 `selectByCustomerName` 判重后插入，两次并发导入同名客户都能通过校验。
+**原因**: ① lambda 列名解析只看属性对应的列名，不校验实体归属；② `importCustomerList` 用 `selectByName` 判重后插入，两次并发导入同名客户都能通过校验。
 
-**解决**: 扩展 `CrmCustomerMapper` 时统一引用 `CrmCustomerDO` 的列；客户名强唯一场景加 DB 唯一索引，或把判重改为 `selectList` + 取第一条的容错写法。
+**解决**: 扩展 Mapper 时统一引用对应 DO 的列（如 `CrmCustomerMapper` 只引用 `CrmCustomerDO` 的列）；客户名强唯一场景加 DB 唯一索引，或把判重改为 `selectList` + 取第一条的容错写法。
 
 ### 6.3 单条配置查询改用 selectFirstOne，多行脏数据不再抛异常
 
@@ -177,12 +177,12 @@ CRM 模块没有使用 Spring Security 的 `@PreAuthorize` 做数据级权限，
 
 **问题**: 新增/修改统计 SQL 时继续手写 `DATE_FORMAT`、`IFNULL`、`FIND_IN_SET`、`TIMESTAMPDIFF`、`LIMIT`、`SUM(IF())`、`MONTH()/YEAR()` 等 MySQL 专有写法，会在 PostgreSQL/Oracle/SQL Server 或 `ONLY_FULL_GROUP_BY` 严格模式下失败。
 
-**原因**: crm 的统计 SQL（`resources/mapper/statistics/*.xml` 与 `resources/mapper/permission/CrmOwnerRecordMapper.xml`）已全面改用框架 `cn.iocoder.yudao.framework.mybatis.core.util.SqlDialectUtils` 生成方言片段：`formatDate/formatYearMonth`、`month/year`、`customerDealCycle`、`findInSetColumn`，`IFNULL`→`COALESCE`、`SUM(IF())`→`SUM(CASE WHEN)`，并去掉表别名的 `AS` 关键字、`GROUP BY` 改用真实列名（不能用 SELECT 别名）且覆盖所有非聚合列。
+**原因**: crm 的统计 SQL 中涉及日期/字符串/聚合方言的部分（`CrmStatisticsCustomerMapper.xml`、`CrmStatisticsFunnelMapper.xml`、`CrmStatisticsPerformanceMapper.xml`、`CrmStatisticsPerformanceTargetMapper.xml`、`CrmStatisticsRankMapper.xml` 与 `resources/mapper/permission/CrmOwnerRecordMapper.xml`）已全面改用框架 `cn.iocoder.yudao.framework.mybatis.core.util.SqlDialectUtils` 生成方言片段：`formatDate/formatYearMonth`、`month/year`、`customerDealCycle`、`findInSetColumn`，`IFNULL`→`COALESCE`、`SUM(IF())`→`SUM(CASE WHEN)`，并去掉表别名的 `AS` 关键字、`GROUP BY` 改用真实列名（不能用 SELECT 别名）且覆盖所有非聚合列。
 
 **解决**: 新增统计 SQL 时按上述方式使用 `SqlDialectUtils`；客户画像等布尔列聚合使用 `SUM(CASE WHEN deal_status = #{trueValue} THEN 1 WHEN deal_status IS NULL THEN NULL ELSE 0 END)`，兼容 PostgreSQL 原生 boolean 列；`GROUP BY` 必须与 SELECT 的非聚合列一致（如按产品分组用 `GROUP BY product.id, product.name`）。
 
 ## 附：排查提示
 
 - **"没有权限"类报错**: 先查 `crm_permission` 表该 bizType/bizId 的记录（`CrmBizTypeEnum` 定义了 8 种业务类型，跟进记录、数据权限、操作日志共用），再确认操作人是否负责人或 `crm_admin` 角色（`CrmPermissionUtils#isCrmAdmin`）。
-- **统计数据不准**: 统计 SQL 全部手写在 `resources/mapper/statistics/*.xml`（已通过 `SqlDialectUtils` 方言化，详见 6.5），合同相关统计统一过滤 `audit_status = APPROVE`（`${@cn.iocoder.yudao.module.crm.enums.common.CrmAuditStatusEnum@APPROVE.status}` OGNL 常量写法，非 SQL 注入入口）；数据不对先核对合同审批状态。
+- **统计数据不准**: 统计 SQL 全部手写在 `resources/mapper/statistics/*.xml`（已不含 MySQL 专有写法，方言化细节见 6.5），合同相关统计统一过滤 `audit_status = APPROVE`（`${@cn.iocoder.yudao.module.crm.enums.common.CrmAuditStatusEnum@APPROVE.status}` OGNL 常量写法，非 SQL 注入入口）；数据不对先核对合同审批状态。
 - **操作日志缺失**: 日志由 `mzt-biz-log` 的 `@LogRecord` 打点（各 Service 方法上），同类内部调用必须走 `getSelf()` 代理，否则日志静默丢失（参考 `importCustomerLog`、`receiveCustomerLog` 的调用方式）；若模板变量未放入 `LogRecordContext` 还会抛 `EL1007E`（详见 6.4）。

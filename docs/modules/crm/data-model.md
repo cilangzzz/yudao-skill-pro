@@ -452,7 +452,7 @@ CRM 产品表，被商机明细与合同明细引用。
 | level | Integer | level | 权限级别，枚举 CrmPermissionLevelEnum（1 负责人、2 只读、3 读写） |
 
 **继承**: BaseDO
-**索引**: 主键 id；业务上 (biz_type, biz_id, user_id) 组合唯一定位一条权限（`selectByBizTypeAndBizIdByUserId` 单条返回），高频查询键为 biz_type + biz_id（团队成员列表）与 biz_type + user_id（我参与的的数据）。源码未声明其余数据库索引
+**索引**: 主键 id；业务上 (biz_type, biz_id, user_id) 组合唯一定位一条权限（`selectByBizTypeAndBizIdAndUserId` 单条返回），高频查询键为 biz_type + biz_id（团队成员列表）与 biz_type + user_id（我参与的的数据）。源码未声明其余数据库索引
 
 #### CrmOwnerRecordDO (crm_owner_record)
 

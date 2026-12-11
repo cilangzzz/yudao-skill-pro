@@ -41,7 +41,7 @@
 
 **问题**: 并发扣减时，Java 预检可能读不到其他事务尚未提交的扣减，两个请求都通过预检；后到的请求在真正执行 UPDATE 时才发现余额不足，`createPointRecord` 因更新行数为 0 抛 `USER_POINT_NOT_ENOUGH` 并回滚事务。调用方需把该错误码视为正常业务失败处理，而不是系统异常。另外写入流水时的 `totalPoint` 是扣减后重新 `getUser` 读取的，并非用预检时的旧积分推算。
 
-**原因**: 余额校验（`getUser` 读 `point` + 变动值）与扣减是两次独立操作；但 `MemberUserMapper#updatePointDecr` 的 UPDATE 已带 `.ge(MemberUserDO::getPoint, -(long) incrCount)` 条件（`point >= 扣减额` 才更新，且用 `long` 取反避免溢出），**并发下不会把 `point` 扣成负数**。`updatePointIncr`/`updatePointDecr` 均用 `setSql(" point = point + " + incrCount)` 字符串拼接，入参必须保证是 `Integer`（方法内已用 `Assert.isTrue` 限制正负号）。
+**原因**: 余额校验（`getUser` 读 `point` + 变动值）与扣减是两次独立操作；但 `MemberUserMapper#updatePointDecr` 的 UPDATE 已带 `.ge(MemberUserDO::getPoint, -(long) incrCount)` 条件（`point >= 扣减额` 才更新，且用 `long` 取反避免溢出），**并发下不会把 `point` 扣成负数**。`updatePointIncr`/`updatePointDecr` 均用 `setIncrBy(MemberUserDO::getPoint, incrCount)` 做 SQL 自增（负数即自减），入参必须保证是 `Integer`（方法内已用 `Assert.isTrue` 限制正负号）。
 
 **解决**: 依赖 UPDATE 的余额条件兜底（源码已实现，对应提交 `fix(member): 防止并发扣减积分透支并修正流水余额`）；调用方捕获 `1_004_001_003` 按业务失败提示用户，不要当 500 处理。
 
@@ -57,9 +57,9 @@
 
 ### 4.1 未配置签到规则时，签到接口直接 NPE（HTTP 500）
 
-**问题**: 只要"签到规则"中没有启用状态的配置，App 端调用签到（`MemberSignInRecordServiceImpl#createSignRecord`）就抛空指针，返回 500 而非友好提示。
+**问题**: 只要"签到规则"中没有启用状态的配置，App 端调用签到（`MemberSignInRecordServiceImpl#createSignInRecord`）就抛空指针，返回 500 而非友好提示。
 
-**原因**: `MemberSignInRecordConvert#convert` 中 `CollUtil.getLast(configs)` 在配置列表为空时返回 `null`，随后 `day > lastConfig.getDay()` 直接 NPE；`createSignRecord` 里 `getSignInConfigList(CommonStatusEnum.ENABLE.getStatus())` 查不到启用配置时列表为空。
+**原因**: `MemberSignInRecordConvert#convert` 中 `CollUtil.getLast(configs)` 在配置列表为空时返回 `null`，随后 `day > lastConfig.getDay()` 直接 NPE；`createSignInRecord` 里 `getSignInConfigListByStatus(CommonStatusEnum.ENABLE.getStatus())` 查不到启用配置时列表为空。
 
 **解决**: 开启签到功能前必须先配置启用状态的签到规则（连续签到奖励按 `day` 匹配）；或对 `lastConfig` 判空，返回"签到规则未配置"的业务异常。
 
@@ -67,7 +67,7 @@
 
 **问题**: 并发/双击签到可能插入两条签到记录，积分与经验双发。
 
-**原因**: `createSignRecord` 靠"查最后一条记录（`selectLastRecordByUserId`）+ `DateUtils.isToday` 校验"防重，`member_signin_record` 无 `(user_id, 签到日期)` 唯一约束，查与插之间无原子性。连续天数同样依赖这条记录：上一条记录是昨天签的才 `day + 1`，否则重置为 1；超过最大配置天数（`CollUtil.getLast(configs)`）后从第 1 天开启新一轮。
+**原因**: `createSignInRecord` 靠"查最后一条记录（`selectLastRecordByUserId`）+ `DateUtils.isToday` 校验"防重，`member_sign_in_record` 无 `(user_id, 签到日期)` 唯一约束，查与插之间无原子性。连续天数同样依赖这条记录：上一条记录是昨天签的才 `day + 1`，否则重置为 1；超过最大配置天数（`CollUtil.getLast(configs)`）后从第 1 天开启新一轮。
 
 **解决**: 对幂等要求高时加表级唯一约束兜底，或用分布式锁保证一人一天一条。
 

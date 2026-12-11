@@ -470,7 +470,7 @@ Item 子对象：
 | createNames / updateNames | List&lt;String&gt; | 明细导入语义下为成功解析的条码/行号集合 |
 | failureNames | Map&lt;String, String&gt; | 解析失败集合，key 为条码（或行号），value 为失败原因 |
 
-**业务逻辑**: 1. ExcelUtils.read 解析为 ErpPurchaseOrderItemImportExcelVO 列表；2. 调用通用明细解析服务 ErpProductItemImportService.importItems(list)（详见 [code-patterns.md](code-patterns.md)「Excel 导入」一节）：订单类走税率模式，taxPrice = 产品总价 × 税率 / 100，产品单价为空时取产品采购价；产品条码必填，条码不存在或数量为空记入 failureNames；账面库存按产品汇总查询填充 stockCount。
+**业务逻辑**: 1. ExcelUtils.read 解析为 ErpPurchaseOrderItemImportExcelVO 列表；2. 调用通用明细解析服务 ErpProductItemImportService.importProductItemList(list)（详见 [code-patterns.md](code-patterns.md)「Excel 导入」一节）：订单类走税率模式，taxPrice = 产品总价 × 税率 / 100，产品单价为空时取产品采购价；产品条码必填，条码不存在或数量为空记入 failureNames；账面库存按产品汇总查询填充 stockCount。
 
 **错误码**:
 

@@ -11,7 +11,7 @@
   - `yudao-module-statistics`：统计中心（交易/商品/会员/支付统计）
   - `yudao-module-trade-api`：纯 API 骨架包（无业务实现），对外提供 `TradeOrderApi` + DTO + `ErrorCodeConstants` 错误码，并内置订单 / 售后 / 分销 / 配送 / 通知等 18 个共享枚举（`DeliveryTypeEnum`、`TradeOrderStatusEnum` 等），供 product、promotion、trade、statistics 共同引用
 - **业务定位**: 提供电商后台的完整能力：商品发布与管理、订单履约与售后、各类促销活动的配置与核销、经营数据统计；Admin 端（`controller/admin`）供商家后台使用，App 端（`controller/app`）供 C 端商城使用。
-- **技术栈**: Spring Boot 2.7.18（仓库为 `2026.10-jdk8-SNAPSHOT` jdk8 分支）/ MyBatis-Plus 3.5.17 / Redisson 4.8.0（经 trade 的 `yudao-spring-boot-starter-redis` 传递引入） / yudao framework starters（web、security、mybatis、excel、biz-tenant、biz-ip、redis）
+- **技术栈**: Spring Boot 2.7.18（仓库为 `2026.11-jdk8-SNAPSHOT` jdk8 分支）/ MyBatis-Plus 3.5.18.1 / Redisson 4.8.0（经 trade 的 `yudao-spring-boot-starter-redis` 传递引入） / yudao framework starters（web、security、mybatis、excel、biz-tenant、biz-ip、redis）
 
 ## 设计原则
 
@@ -45,7 +45,7 @@
 
 ## API 接口索引
 
-> Admin 端共 **40 个 Controller、217 个端点**，超过 120，按域分节给出控制器级摘要；另有 `controller/app` 下 33 个 App 端 Controller（103 个端点）不在本文档范围内，例外：App 端独立的购物车域见 [api-cart.md](api-cart.md)（AppCartController，7 个端点）。端点明细见各 `api-{key}.md`。
+> Admin 端共 **40 个 Controller、218 个端点**（TradeOrderController 的统计接口同时挂载 `/summary` 与 `/get-summary` 两个路径），超过 120，按域分节给出控制器级摘要；另有 `controller/app` 下 33 个 App 端 Controller（103 个端点）不在本文档范围内，例外：App 端独立的购物车域见 [api-cart.md](api-cart.md)（AppCartController，7 个端点）。端点明细见各 `api-{key}.md`。
 
 ### 商品中心（product 子模块，41 端点）
 
@@ -111,7 +111,7 @@
 | /promotion/diy-template/use | PUT | 使用装修模板 | promotion:diy-template:use |
 | /promotion/kefu-message/send | POST | 发送客服消息 | promotion:kefu-message:send |
 
-### 交易中心（trade 子模块，56 端点）
+### 交易中心（trade 子模块，57 端点）
 
 | Controller | 说明 | 端点数 | 明细 |
 |-----------|------|-------|------|
@@ -120,7 +120,7 @@
 | DeliveryExpressController | 快递公司 | 7 | [api-trade-delivery.md](api-trade-delivery.md) |
 | DeliveryExpressTemplateController | 快递运费模板 | 7 | [api-trade-delivery.md](api-trade-delivery.md) |
 | BrokerageUserController | 分销用户 | 6 | [api-trade-brokerage.md](api-trade-brokerage.md) |
-| TradeOrderController | 交易订单（发货/核销/调价/改址） | 11 | [api-trade-order.md](api-trade-order.md) |
+| TradeOrderController | 交易订单（发货/核销/调价/改址） | 12 | [api-trade-order.md](api-trade-order.md) |
 | BrokerageWithdrawController | 佣金提现（审核/转账回调） | 5 | [api-trade-brokerage.md](api-trade-brokerage.md) |
 | BrokerageRecordController | 佣金记录 | 2 | [api-trade-brokerage.md](api-trade-brokerage.md) |
 | TradeConfigController | 交易中心配置 | 2 | [api-trade-config.md](api-trade-config.md) |

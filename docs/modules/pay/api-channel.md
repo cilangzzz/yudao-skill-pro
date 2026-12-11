@@ -191,7 +191,7 @@
 
 ## 2. 域内错误码汇总（CHANNEL 模块，1_007_001_000 段）
 
-以下错误码属于支付渠道域，除上述端点外，还被 Service 内部方法 validPayChannel / getPayClient 使用（支付发起、退款、转账等流程校验渠道时触发）：
+以下错误码属于支付渠道域，除上述端点外，还被 Service 内部方法 validatePayChannel / getPayClient 使用（支付发起、退款、转账等流程校验渠道时触发）：
 
 | 错误码 | 说明 |
 |-------|------|

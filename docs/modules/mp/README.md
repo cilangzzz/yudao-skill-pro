@@ -154,7 +154,7 @@
 | /mp/statistics/user-summary | GET | 获得粉丝增减数据 | mp:statistics:query |
 | /mp/statistics/user-cumulate | GET | 获得粉丝累计数据 | mp:statistics:query |
 | /mp/statistics/upstream-message | GET | 获取消息发送概况数据 | mp:statistics:query |
-| /mp/statistics/interface-summary | GET | 获取接口分析数据（源码 @Operation 文案为「获取消息发送概况数据」，属复制粘贴笔误，见 api-statistics.md） | mp:statistics:query |
+| /mp/statistics/interface-summary | GET | 获取接口分析数据 | mp:statistics:query |
 
 ## 数据模型
 

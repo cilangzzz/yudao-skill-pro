@@ -34,7 +34,7 @@
 
 **业务逻辑**:
 1. 接收查询参数 `userId`，调用 `AddressService#getAddressList(userId)`。
-2. Service 调用 `MemberAddressMapper#selectListByUserIdAndDefaulted(userId, null)` 查询该用户全部收件地址（`defaulted` 传 `null` 表示不过滤是否默认）。
+2. Service 调用 `MemberAddressMapper#selectListByUserIdAndDefaultStatus(userId, null)` 查询该用户全部收件地址（`defaultStatus` 传 `null` 表示不过滤是否默认）。
 3. 通过 `AddressConvert.INSTANCE.convertList2` 将 `MemberAddressDO` 列表转换为 `AddressRespVO` 列表，转换时基于 `areaId` 调用 `AreaUtils.format` 生成完整地区名称 `areaName`。
 4. 包装为 `CommonResult` 成功结果返回。
 

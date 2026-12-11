@@ -98,7 +98,7 @@
 **业务逻辑**:
 1. 校验租户名不重复（TENANT_NAME_DUPLICATE）。
 2. 校验每个绑定域名不与其他租户重复（TENANT_WEBSITE_DUPLICATE）。
-3. 校验套餐有效：套餐必须存在且未禁用（validTenantPackage）。
+3. 校验套餐有效：套餐必须存在且未禁用（validateTenantPackage）。
 4. 插入租户记录。
 5. 在新租户上下文中（TenantUtils.execute）创建租户管理员角色：名称/编码取 RoleCodeEnum.TENANT_ADMIN，类型为系统内置，并将套餐的菜单权限分配给该角色。
 6. 创建管理员用户（username/password 来自请求），并分配租户管理员角色。
@@ -435,4 +435,4 @@
 | 1_002_016_002 | TENANT_PACKAGE_DISABLE | 名字为【{}】的租户套餐已被禁用 |
 | 1_002_016_003 | TENANT_PACKAGE_NAME_DUPLICATE | 已经存在该名字的租户套餐 |
 
-> 说明：TENANT_DISABLE / TENANT_EXPIRE 由 `validTenant` 在登录鉴权链路中抛出（校验租户状态与有效期），本域管理端点不直接触发。系统租户指 packageId = 0（TenantDO.PACKAGE_ID_SYSTEM）的内置租户，不使用套餐，禁止修改与删除。
+> 说明：TENANT_DISABLE / TENANT_EXPIRE 由 `validateTenant` 在登录鉴权链路中抛出（校验租户状态与有效期），本域管理端点不直接触发。系统租户指 packageId = 0（TenantDO.PACKAGE_ID_SYSTEM）的内置租户，不使用套餐，禁止修改与删除。

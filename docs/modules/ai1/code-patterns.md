@@ -47,7 +47,7 @@ cn.iocoder.yudao.module.ai1
 **位置**: `tool/` 包。
 
 - 接口契约：`getToolCallbacks(context)` 返回本次回复可用工具（不可用返回空列表**不抛异常**，单个提供方失败跳过）；`getSystemPrompt(context, callbacks)` 返回追加到系统指令末尾的说明（如可用技能清单）。
-- 现有提供方：knowledge（knowledge_search）、mcp（MCP 工具桥接为 FunctionToolCallback + Tool Search 代理：工具数超 `yudao.ai1.mcp.tool-search-threshold` 时只暴露 mcp_tool_search / mcp_tool_call）、skill（read_skill + 技能清单提示）、websearch（web_search/web_fetch）、function（内置 Bean 工具：directory_list / weather_query / user_profile_query）。
+- 现有提供方：knowledge（knowledge_search）、mcp（MCP 工具桥接为 FunctionToolCallback + Tool Search 代理：工具数超 `yudao.ai1.mcp.tool-search-threshold` 时只暴露 mcp_tool_search / mcp_tool_call）、skill（read_skill + 技能清单提示）、websearch（web_search/web_fetch）、function（内置 Bean 工具：directory_list / user_profile_query；weather_query 示例工具已随 v2026.12 精简删除）。
 - **调用链**: `AiSessionStreamRuntime` worker 装配 → 每个 ToolCallback 经 `AiToolCallbackRecorder` 包装，把调用过程登记为消息的 tool 分块（开始执行时缓冲已冻结则不再调用原工具；每条回复调用上限 `tool.max-calls-per-reply` 默认 20；展示副本截断 32000 字符）。
 - **扩展新工具**: 登记表型工具在 ai1_tool 登记且 name 能被解析为容器 ToolCallback Bean（1_040_010_001）；能力型工具新建 `tool/{域}/XxxToolProvider implements AiToolProvider` 并注册 @Component，Agent 绑定开关在 AiAgentDO 增加对应 enabled + ids 字段并在 AiAgentServiceImpl 编排校验中补齐「开启须至少绑定一个且资源可用」规则。
 

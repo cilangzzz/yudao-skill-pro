@@ -143,7 +143,7 @@
 
 **业务逻辑**:
 1. 按 id 查询参数配置记录。
-2. 通过 ConfigConvert 转换为 ConfigRespVO 返回。
+2. 通过 Controller 内 buildConfig 转换为 ConfigRespVO 返回（BeanUtils 复制同名字段，并映射 DO 的 configKey → VO 的 key）。
 
 ### 2.2 根据参数键名查询参数值
 
@@ -192,7 +192,7 @@
 
 **业务逻辑**:
 1. 按名称模糊、键名模糊、参数类型、创建时间区间等条件分页查询。
-2. 通过 ConfigConvert 将分页结果转换为 ConfigRespVO 返回。
+2. 在 Controller 内通过 buildConfig 逐条转换（BeanUtils 复制同名字段并映射 configKey→key），用 CollectionUtils 组装为 ConfigRespVO 分页结果返回。
 
 ## 3. 数据导出
 
@@ -209,7 +209,7 @@
 **业务逻辑**:
 1. 将请求的 pageSize 设置为 PageParam.PAGE_SIZE_NONE（-1），即不分页。
 2. 按条件查询全部参数配置列表。
-3. 通过 ConfigConvert 转换为 ConfigRespVO 列表。
+3. 在 Controller 内通过 buildConfig 逐条转换为 ConfigRespVO 列表。
 4. 通过 ExcelUtils 写出 Excel 文件流返回前端。
 
 ## 附录：本域错误码汇总

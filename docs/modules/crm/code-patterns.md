@@ -58,6 +58,8 @@ public class CrmCustomerController {
 - `@LogRecord` 记录操作日志
 - `@CrmPermission` 声明数据权限要求
 
+Service 方法命名同样遵循「对齐规范」：跨 Service 联动更新批量字段用 `updateXxxListXxx`（如 `updateContactListContactNextTime`）、批量创建用 `createXxxList`、校验方法用 `validateXxxExists`/`validateXxxUnique`；工具方法统一复用 hutool `ObjUtil`（判等）与 `NumberUtils.zeroIfNull`（数值空值兜底），不要在模块内重复造轮子。
+
 ```java
 @Service
 @Validated
@@ -103,6 +105,7 @@ Mapper 的统一模式：
 - 继承 `BaseMapperX<T>` 获得通用 CRUD 方法
 - 使用 `@Mapper` 注解标记
 - 复杂查询使用 `LambdaQueryWrapperX`
+- 方法命名遵循「对齐规范」约定：单条查询 `selectByXxx`、批量/列表查询 `selectListByXxx`、计数 `selectCountByXxx`、删除 `deleteByXxx`/`deleteListByXxx`、存在性/唯一性校验 `validateXxxExists`/`validateXxxUnique`，批量写入类方法用 `*List` 后缀（如 `selectListByBizTypeAndBizId`、`deleteListByContactIdAndBusinessIds`）
 
 ```java
 @Mapper
@@ -194,7 +197,7 @@ throw exception(CUSTOMER_OWNER_EXISTS, customer.getName());
 
 ### 新增统计 SQL（多数据库兼容）
 
-CRM 统计 SQL 位于 `src/main/resources/mapper/statistics/*.xml` 与 `src/main/resources/mapper/permission/CrmOwnerRecordMapper.xml`，已全面改用框架 `cn.iocoder.yudao.framework.mybatis.core.util.SqlDialectUtils` 生成方言片段（通过 `${@...SqlDialectUtils@方法('列名')}` 调用）：
+CRM 统计 SQL 位于 `src/main/resources/mapper/statistics/*.xml` 与 `src/main/resources/mapper/permission/CrmOwnerRecordMapper.xml`，其中涉及日期/聚合方言的 Mapper（客户、销售漏斗、业绩、业绩目标、排行榜与 CrmOwnerRecordMapper）已改用框架 `cn.iocoder.yudao.framework.mybatis.core.util.SqlDialectUtils` 生成方言片段（通过 `${@...SqlDialectUtils@方法('列名')}` 调用；客户画像、产品统计 XML 仅使用 `COALESCE`/`SUM(CASE WHEN)` 等通用写法）：
 
 | 原 MySQL 写法 | 替代方式 |
 |--------------|----------|

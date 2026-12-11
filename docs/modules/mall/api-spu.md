@@ -159,7 +159,7 @@
 **业务逻辑**:
 1. 校验 SPU 存在（不存在抛 `SPU_NOT_EXISTS`）。
 2. 校验商品状态处于回收站（`RECYCLE = -1`），否则抛 `SPU_NOT_RECYCLE`，即必须先移入回收站才能删除。
-3. 删除 SPU 记录，并级联删除该 SPU 关联的全部 SKU（`deleteSkuBySpuId`），整体事务回滚。
+3. 删除 SPU 记录，并级联删除该 SPU 关联的全部 SKU（`deleteSkuListBySpuId`），整体事务回滚。
 
 **错误码**:
 

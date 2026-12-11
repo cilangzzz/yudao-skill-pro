@@ -186,4 +186,4 @@
 | 1_013_019_000 | 客服会话不存在 |
 | 1_013_020_000 | 客服消息不存在 |
 
-> 补充说明：客服域的消息实时推送依赖 infra 的 WebSocketSenderApi，消息类型常量为 KEFU_MESSAGE_TYPE（新消息）、KEFU_MESSAGE_ADMIN_READ（管理员已读）；App 端对应的会话自动创建（getOrCreateConversation）与消息分页接口在 AppKeFuController 中，不在本文档范围。
+> 补充说明：客服域的消息实时推送依赖 infra 的 WebSocketSenderApi，消息类型常量为 KEFU_MESSAGE_TYPE（新消息）、KEFU_MESSAGE_ADMIN_READ（管理员已读）；App 端对应的会话自动创建（getOrCreateConversation）与消息列表接口（GET /promotion/kefu-message/list，返回 List 而非分页）在 AppKeFuMessageController 中，不在本文档范围。

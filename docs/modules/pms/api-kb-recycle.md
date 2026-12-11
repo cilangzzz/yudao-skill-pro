@@ -1,6 +1,6 @@
 # 知识库回收站接口 (PmsKnowledgeRecycleController)
 
-> 提供 PMS 知识库的回收站能力：已删除知识库与内容（文件夹/文档/文件）的查询、详情、只读预览、恢复与彻底删除；删除动作本身由知识库、文件夹、文档域在删除时写入回收站记录（`pms_knowledge_recycle_record`），另有 Quartz Job 调用 `deleteExpiredRecycleRecords` 按 30 天到期自动物理清理。
+> 提供 PMS 知识库的回收站能力：已删除知识库与内容（文件夹/文档/文件）的查询、详情、只读预览、恢复与彻底删除；删除动作本身由知识库、文件夹、文档域在删除时写入回收站记录（`pms_knowledge_recycle_record`），另有 Quartz Job 调用 `deleteExpiredRecycleRecordList` 按 30 天到期自动物理清理。
 
 ## 接口路径前缀
 

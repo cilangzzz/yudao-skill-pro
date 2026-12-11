@@ -200,7 +200,7 @@
 2. 校验当前用户对该文档内容有编辑权限（validateContentPermissionWritable）。
 3. 校验文档尚未开启分享：已有开启状态的分享记录则抛出「该文档已开启分享」。
 4. 规范分享成员列表（LinkedHashSet 去重），并调用 AdminUserApi.validateUserList 校验用户存在且未禁用。
-5. 无分享记录则新建，已有记录则通过 updateToReopen 重新开启；统一生成新的外部令牌、置为开启状态并清空关闭人/关闭时间。
+5. 无分享记录则新建，已有记录则通过 updateReopenedById 重新开启；统一生成新的外部令牌、置为开启状态并清空关闭人/关闭时间。
 6. 给全部分享成员发送站内信（模板 pms_knowledge_document_shared，参数含文档标题与分享路由 /pms/kb/document/share/{token}）；通知失败仅记录日志，不阻断分享主流程。
 
 **错误码**:

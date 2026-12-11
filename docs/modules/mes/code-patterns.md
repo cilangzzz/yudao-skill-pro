@@ -108,6 +108,8 @@ public void confirmWorkOrder(Long id) {
 
 状态取值集中在 `enums/{域}/` 下的枚举类（`MesProWorkOrderStatusEnum`：0-草稿、1-已确认、2-已完成、3-已取消），流转规则以「校验前置状态 + 抛业务错误码」的形式写在 Service 中。
 
+质检缺陷率计算统一复用 `MesQcDefectUtils#calculateDefectRate`（`util/MesQcDefectUtils.java`）：缺陷数量 × 100 ÷ 检测数量，保留 2 位小数四舍五入，检测数量为空或 ≤ 0 返回 0。IQC/IPQC/OQC/RQC 四类检验单 ServiceImpl 的 minor/major/criticalRate 计算均调用该工具，不要在各检验单 Service 内重复实现百分比除法。
+
 ### 数据访问层（DAL）规范
 
 Mapper 统一继承 `BaseMapperX`，用 `LambdaQueryWrapperX` 的 `xxxIfPresent` 系列方法实现条件拼接（条件为空自动忽略）：
@@ -185,7 +187,7 @@ return selectFirstOne(query);
 #### 3. 数值累加：LambdaUpdateWrapper#setIncrBy
 
 ```java
-// MesProTaskMapper#updateProducedQuantity / MesProWorkOrderMapper#updateProducedQuantity
+// MesProTaskMapper#updateProducedQuantityIncr / MesProWorkOrderMapper#updateQuantityProducedIncr
 update(null, new LambdaUpdateWrapper<MesProTaskDO>()
         .eq(MesProTaskDO::getId, id)
         .setIncrBy(MesProTaskDO::getProducedQuantity, incrProducedQuantity)
@@ -264,7 +266,7 @@ return BeanUtils.toBean(list, MesProWorkOrderRespVO.class, vo -> {
 1. **创建出入库表**：参考 `mes_wm_misc_issue` 创建新的出入库主子表
 2. **创建 DO 实体**：创建 `XxxDO` 继承 `BaseDO`
 3. **创建 Mapper/Service/Controller**：遵循标准 CRUD 模式创建各层代码
-4. **集成库存更新**：在 Service 中调用 `MesWmTransactionService#createTransaction`（内部转调 `MesWmMaterialStockService#updateMaterialStockQuantity` 更新台账并写 `mes_wm_transaction` 流水）
+4. **集成库存更新**：在 Service 中调用 `MesWmTransactionService#createTransaction`（内部转调 `MesWmMaterialStockService#updateMaterialStockQuantityIncr` 更新台账并写 `mes_wm_transaction` 流水）
 5. **添加权限配置**：在系统权限中添加 `mes:xxx:create/update/delete/query` 权限
 
 ### 新增检验类型
@@ -281,7 +283,7 @@ return BeanUtils.toBean(list, MesProWorkOrderRespVO.class, vo -> {
 |------|------|
 | 状态机校验 | 状态变更前先校验前置状态，非法流转直接抛业务错误码（如 `MesProWorkOrderServiceImpl#confirmWorkOrder`）；更新为普通 `updateById`，并发安全依赖事务与行锁，未使用乐观锁 |
 | VO Assembly | 查询接口批量获取关联实体后组装 VO，避免 N+1 查询 |
-| 库存乐观锁 | 出库时 `MesWmMaterialStockMapper#updateQuantity` 追加 `quantity >= |变更量|` 条件（`checkFlag=true` 且为负数变更时），防止库存变为负数；影响行数为 0 时抛 `WM_MATERIAL_STOCK_INSUFFICIENT` |
+| 库存乐观锁 | 出库时 `MesWmMaterialStockMapper#updateQuantityIncr` 追加 `quantity >= \|变更量\|` 条件（`checkFlag=true` 且为负数变更时），防止库存变为负数；影响行数为 0 时抛 `WM_MATERIAL_STOCK_INSUFFICIENT` |
 | 自动编码防重 | 流水号分段由 `MesMdAutoCodeRedisDAO` 在 Redis 内原子自增，保证并发生成不重复；模块内无 `SELECT FOR UPDATE` 写法 |
 | 检验与入库联动 | IQC 合格后才能办理采购入库，不合格走供应商退货 |
 | 设备状态联动 | 维修/保养完成后自动恢复设备状态为正常 |
@@ -380,7 +382,7 @@ return BeanUtils.toBean(list, MesProWorkOrderRespVO.class, vo -> {
 
 | 原则 | 说明 |
 |------|------|
-| 状态机模式 | 工单/流转卡/报工/维修/调拨/排班计划等核心实体使用状态机管理状态流转，变更前校验前置状态（如 `MesProWorkOrderServiceImpl#confirmWorkOrder`）；状态更新为普通 `updateById`，未使用乐观锁/CAS，并发安全依赖事务与行锁；库存扣减为唯一例外，`MesWmMaterialStockMapper#updateQuantity` 在 `checkFlag=true` 且负数变更时追加 `quantity >= |变更量|` 条件防负库存 |
+| 状态机模式 | 工单/流转卡/报工/维修/调拨/排班计划等核心实体使用状态机管理状态流转，变更前校验前置状态（如 `MesProWorkOrderServiceImpl#confirmWorkOrder`）；状态更新为普通 `updateById`，未使用乐观锁/CAS，并发安全依赖事务与行锁；库存扣减为唯一例外，`MesWmMaterialStockMapper#updateQuantityIncr` 在 `checkFlag=true` 且负数变更时追加 `quantity >= \|变更量\|` 条件防负库存 |
 | VO Assembly 模式 | 查询接口批量获取关联实体后组装 VO，避免 N+1 查询，提升查询性能（应用位置：controller 层的 get/page 接口） |
 | 主子表结构 | BOM、检验单、出入库单、维修单等使用主子表结构，主表记录基本信息，子表记录明细，子表通过外键关联主表 |
 | Oracle/PG 兼容 | 使用 `@KeySequence` 注解兼容 Oracle 和 PostgreSQL 的主键生成方式 |
@@ -389,5 +391,5 @@ return BeanUtils.toBean(list, MesProWorkOrderRespVO.class, vo -> {
 ### 实体基类与枚举组织
 
 - 所有 DO 继承 `BaseDO`，统一包含 `id, creator, createTime, updater, updateTime, deleted` 审计字段；部分表使用 `@KeySequence` 注解兼容 Oracle/PostgreSQL 主键生成。
-- 状态枚举集中在 `enums` 包：`WorkOrderStatusEnum`、`CardStatusEnum`、`FeedbackStatusEnum`、`RepairStatusEnum` 等，配合状态机使用。
+- 状态枚举集中在 `enums` 包：`MesProWorkOrderStatusEnum`、`MesProTaskStatusEnum`、`MesProFeedbackStatusEnum`、`MesDvRepairStatusEnum` 等，配合状态机使用（流转卡 status 无独立枚举，复用 `MesProWorkOrderStatusEnum`）。
 - `ErrorCodeConstants` 集中定义模块错误码常量；`MesBizTypeConstants` 集中管理业务类型常量（已在 README 设计原则中说明）。

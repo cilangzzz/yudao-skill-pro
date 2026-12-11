@@ -99,30 +99,56 @@ public interface GoViewProjectMapper extends BaseMapperX<GoViewProjectDO> {
 }
 ```
 
-### 乐观锁（@Version + OptimisticLockerInnerInterceptor）
+### 版本号：乐观锁插件（@Version）与显式条件更新并存
 
-框架 mybatis starter 已全局装配 MyBatis-Plus 的 `OptimisticLockerInnerInterceptor`：DO 带 `@Version` 字段且版本值非空时，`updateById` 会自动追加 `version = ?` 条件并回写 `version + 1`，更新影响 0 行即并发冲突。AJ 报表子域的 `AjDashboardDO`、`AjDataSetDO`、`AjDataSourceDO`、`AjReportDO`、`AjExcelDO` 等 DO 已使用该机制防止多端编辑互相覆盖：
+框架 mybatis starter 全局装配了 MyBatis-Plus 的 `OptimisticLockerInnerInterceptor`：DO 带 `@Version` 字段且版本值非空时，`updateById` 会自动追加 `version = ?` 条件并回写 `version + 1`，更新影响 0 行即并发冲突。**但该插件在版本号为 null 时会跳过检查**，AJ 报表子域因此分两种做法：
+
+- **AjDataSetDO、AjDataSourceDO 仍用 `@Version` 插件**（数据集、数据源的 update 走 updateById）：
 
 ```java
 // DO 侧
 @Version
 private Integer version; // 建议列默认值 0，NOT NULL
 
-// Service 侧：updateById 返回 false 即版本冲突，转换为业务异常（参考 AjDashboardServiceImpl）
-if (dashboardMapper.updateById(dashboard) == 0) {
+// Service 侧：updateById 返回 false 即版本冲突，转换为业务异常
+if (dataSetMapper.updateById(dataSet) == 0) {
     throw exception(AJ_DATA_VERSION_CONFLICT); // 1_003_002_001「数据已被他人修改，请刷新后重试」
 }
 ```
 
-注意事项：乐观锁只对 `updateById(entity)` 生效，`LambdaUpdateWrapper` 的 `update` 不带版本条件；新增 DO 想接入时同步在建表 SQL 加 `version` 列；查询回显时必须把 version 带给前端、提交时原样带回，否则永远冲突或永远不拦截。
+- **AjReportDO（统一报表表）不用 @Version 插件**：由 `AjReportMapper.updateByIdAndVersion(updateObj, id, types, version)` 显式条件更新（`WHERE id = ? AND type IN (...) AND version = ?` 并 `SET version = version + 1`），Service 不直接调用 updateById、deleteById。大屏报表、数据报表（Excel/Word/PDF）、打印模板共表，基本信息与设计内容**共用一个版本号**：修改基本信息、保存设计都校验并加一（下载次数加一不动它）；大屏/数据报表冲突报 AJ_DATA_VERSION_CONFLICT（1_003_002_001），打印模板冲突报 AJ_PRINT_VERSION_CONFLICT（1_003_003_002）。
+
+注意事项：乐观锁插件只对 `updateById(entity)` 生效，`LambdaUpdateWrapper` 的 `update` 不带版本条件；新增 DO 想接入插件时同步在建表 SQL 加 `version` 列；查询回显时必须把 version 带给前端、提交时原样带回，否则永远冲突或永远不拦截。走显式条件更新的报表域同理——基本信息编辑页与设计器持有的版本号会互相失效（保存任一侧后另一侧的版本号即过期）。
 
 ### 宽容 JSON 解析（JsonUtils.parseTreeQuietly）
 
 数据集字段预览/样例解析（`AjDataSetServiceImpl`）对第三方数据源返回的 JSON 使用 `JsonUtils.parseTreeQuietly`：空串或解析失败返回 `null` 而非抛异常，失败时按「无样例数据」降级展示，不要让格式异常阻断数据集保存。
 
+### 框架能力：文件输出 ServletUtils.writeInline / writeAttachment（可指定 contentType）与 ContentTypeEnum
+
+框架 `ServletUtils`（yudao-common）补齐了字节型文件输出能力：`writeAttachment` 新增可指定内容类型的重载，新增 `writeInline`（Content-Disposition 为 inline，浏览器直接打开而不是触发下载）；配套新增 `ContentTypeEnum` 提供 PDF、DOCX、PNG/JPEG/GIF/BMP 等常用 MIME 常量。AJ 数据报表的导出与打印即按该组合实现：
+
+```java
+// Service 侧：导出结果 BO 统一携带文件名 + 内容 + contentType（取自 ContentTypeEnum）
+// AjDocumentPdfHandler
+return new AjDocumentExportBO(report.getCode() + ".pdf", pdf, ContentTypeEnum.PDF.getType());
+// 图片类型按扩展名映射，见 AjWordDocxImporter#mimeType（PNG/JPEG/GIF/BMP）
+
+// Controller 侧：下载用 attachment（匿名分享导出），打印/预览用 inline（返回 PDF 供 iframe 直接打开）
+ServletUtils.writeAttachment(response, file.getFileName(), file.getContentType(), file.getContent()); // AjShareAccessController#document-export
+ServletUtils.writeInline(response, file.getFileName(), file.getContentType(), file.getContent());     // AjDocumentController#printDocument、AjShareAccessController#document-print
+```
+
+适用场景与注意：
+
+- 新增导出/下载端点不要手写 `Content-Disposition` + `URLEncoder`：文件名由框架统一按 UTF-8 编码（空格编码为 `+`），并自动设置 contentType 与 `Content-Length`
+- 旧的两参重载 `writeAttachment(response, filename, content)` 仍可用（固定 `application/octet-stream`）；需要浏览器按真实类型处理（PDF 直接预览、图片回显）时，用带 contentType 的重载或 `writeInline`
+- 响应头必须在写内容之前设置：内容超过响应缓冲区时响应会被提交，之后再设置的响应头不生效（`ServletUtils` 内部已保证先设头后写内容，勿在其后又追加响应头）
+- 大文件流式转发（边读边写、不设置 Content-Length）走 infra 的 `FileTypeUtils.writeAttachment`（见 [api-file.md](../infra/api-file.md)）；`ServletUtils` 适合内存中已有的 byte[] 一次性输出
+
 ### 异常处理
 
-错误码段：`1_003_000_xxx`（GoView 域）、`1_003_001_xxx`（UReport2 域）、`1_003_002_xxx`（AJ-Report 域，000~219 按小模块再分段）
+错误码段：`1_003_000_xxx`（GoView 域）、`1_003_001_xxx`（UReport2 域）、`1_003_002_xxx`（AJ-Report 域，000~279 按小模块再分段）、`1_003_003_xxx`（AJ 打印模板域）
 
 | 错误码 | 消息 | 常量名 |
 |-------|------|--------|
@@ -137,8 +163,9 @@ if (dashboardMapper.updateById(dashboard) == 0) {
 | 1_003_002_056 | 没有脚本权限（report:aj:data-set:script），不能新增、修改含 JS/Groovy 脚本的内容 | AJ_DATA_SET_SCRIPT_FORBIDDEN |
 | 1_003_002_169 | 导出 PDF 找不到可用的中文字体 | AJ_EXCEL_PDF_FONT_NOT_FOUND |
 | 1_003_002_191 | 分享链接已失效 | AJ_SHARE_LINK_INVALID |
+| 1_003_003_002 | 打印模板已被他人修改，请刷新后重试 | AJ_PRINT_VERSION_CONFLICT |
 
-> AJ-Report 域完整错误码清单（约 60 个，1_003_002_000~219）见 [api-ajreport.md](api-ajreport.md) 第 9 节。使用方式：
+> AJ-Report 域完整错误码清单（约 90 个，1_003_002_000~279，另打印模板独立段 1_003_003_000 起）见 [api-ajreport.md](api-ajreport.md) 第 10 节。使用方式：
 
 ```java
 if (goViewProjectMapper.selectById(id) == null) {
@@ -154,7 +181,7 @@ if (ObjUtil.notEqual(dataSource.getCode(), reqVO.getCode())) {
 }
 ```
 
-> 新增错误码时按子域顺延：GoView 域继续使用 `1_003_000_xxx`，UReport2 域使用 `1_003_001_xxx`，AJ-Report 域使用 `1_003_002_xxx`；注意避开 system 的 `1_002` 段与 member 的 `1_004` 段。
+> 新增错误码时按子域顺延：GoView 域继续使用 `1_003_000_xxx`，UReport2 域使用 `1_003_001_xxx`，AJ-Report 域使用 `1_003_002_xxx`（数据报表段 140–141、Word 段 220–249、PDF 段 250–279 已占用），打印模板域使用 `1_003_003_xxx`；注意避开 system 的 `1_002` 段与 member 的 `1_004` 段。
 
 ### 统一响应
 
@@ -175,9 +202,29 @@ if (ObjUtil.notEqual(dataSource.getCode(), reqVO.getCode())) {
 | AJ_DATA_SET_UPDATE | report:aj:data-set:update | 没有脚本权限者修改数据集时，脚本未改动的测试预览需要 |
 | AJ_DATA_SET_SCRIPT | report:aj:data-set:script | 含 JS/Groovy 脚本的数据集操作、参数校验 |
 | AJ_DASHBOARD_SHARE | report:aj:dashboard:share | 创建大屏报表的分享（Service 内动态校验） |
-| AJ_EXCEL_SHARE | report:aj:excel:share | 创建 Excel 报表的分享（Service 内动态校验） |
+| AJ_DASHBOARD_DESIGN | report:aj:dashboard:design | 保存大屏设计；看表入口据此决定是否放宽状态限制 |
+| AJ_DASHBOARD_QUERY | report:aj:dashboard:query | 大屏报表查看；看表入口的动态校验用 |
+| AJ_DOCUMENT_SHARE | report:aj:document:share | 创建数据报表（Excel/Word/PDF）的分享（Service 内动态校验） |
+| AJ_DOCUMENT_DESIGN | report:aj:document:design | 保存数据报表设计、文件转换；看表入口的动态校验用 |
+| AJ_DOCUMENT_QUERY | report:aj:document:query | 数据报表查看；看表入口的动态校验用 |
+| AJ_PRINT_SHARE | report:aj:print:share | 创建打印模板的分享（Service 内动态校验） |
 
-> `UReport2SecurityFilter` 使用上述常量做动态权限校验；`UReport2FileController` 的接口仍直接书写 `report:ureport:query`、`report:ureport:design` 字符串。AJ 域接口上的 `@PreAuthorize` 直接书写 `report:aj:模块:动作` 字符串，Service 内动态校验（脚本权限、分享权限）使用常量。GoView 相关权限（`report:go-view-project:*`、`report:go-view-data:*`）只在接口注解中使用，未收敛到常量类。
+> `UReport2SecurityFilter` 使用上述常量做动态权限校验；`UReport2FileController` 的接口仍直接书写 `report:ureport:query`、`report:ureport:design` 字符串。AJ 域接口上的 `@PreAuthorize` 直接书写 `report:aj:模块:动作` 字符串，Service 内动态校验（脚本权限、分享权限、看表入口的功能域权限）使用常量。GoView 相关权限（`report:go-view-project:*`、`report:go-view-data:*`）只在接口注解中使用，未收敛到常量类。
+
+### AJ 排版与快照引擎（framework/ajreport/core）
+
+AJ 数据报表（Excel/Word/PDF）的设计内容统一为各自类型的 **Univer 快照**（IWorkbookData JSON，fastjson2 序列化），引擎按子包分层，Service 层不直接碰排版细节：
+
+| 子包 | 关键类 | 职责 |
+|------|--------|------|
+| core/excel | AjUniverSnapshotUtil / AjUniverSnapshotReader / AjUniverSnapshotWriter | Univer 快照（IWorkbookData）与内部表格模型互转（Excel 报表已从 Luckysheet 工作簿整体迁移到 Univer 快照，AjLuckysheetConstants 已改名 AjExcelSheetConstants） |
+| core/excel | AjXlsxSnapshotImporter、AjXlsDocxWriter、AjXlsExportUtil、AjXlsPdfWriter、AjExcelSheetExpander、AjExcelPreviewUtil | xlsx 导入转快照、xlsx 导 Word（可编辑表格）、xlsx/PDF 导出、数据展开与预览填数 |
+| core/excel | AjPdfFont、AjPdfFontLoader、AjPdfSystemFontFinder | 服务端中文字体加载（`yudao.report.ajreport.excel.pdf-font-path`），Excel/Word/PDF 导出与打印共用 |
+| core/word | AjWordDocBody、AjWordDocxImporter、AjWordDocxWriter、AjWordSnapshotFiller、AjWordPdfWriter | docx 导入导出、快照填数、Word 报表服务端排版 PDF（打印载体），基于 POI XWPF + PDFBox；只区分一种服务端中文字体，粗体斜体为模拟 |
+| core/pdf | AjPdfImporter、AjPdfSanitizer、AjPdfSnapshotFiller、AjPdfWriter、AjPdfPublicSnapshot | PDF 套打：底图导入与净化、快照填数、服务端出 PDF、匿名分享的渲染白名单公开快照 |
+| core/print | AjPrintContentValidator | HiPrint 打印模板内容的最低安全校验 |
+
+Service 层配套的策略族在 `service/ajreport/document/handler`：`AjDocumentHandler` 接口 + Excel/Word/Pdf 三个实现（AjDocumentExcelHandler/AjDocumentWordHandler/AjDocumentPdfHandler）+ `AjDocumentSetParamUtils`（参数合并），按报表类型分派快照校验、填数预览、导出与打印。快照与内部对象统一用 **fastjson2**（模块 pom 新增 `com.alibaba.fastjson2:fastjson2`）。
 
 ## 扩展指南
 
@@ -223,14 +270,13 @@ AJ 数据源类型由枚举 `AjDataSourceTypeEnum`（含 Family：JDBC/HTTP/MONG
 
 ### 新增 AJ 业务子域
 
-AJ-Report 域按「报表目录 + 子域内容」组织，新增子域（如图表联动配置）时：
+AJ-Report 域按「统一报表表 + 功能域 Controller」组织（大屏 AjDashboardController、数据报表 AjDocumentController、打印模板 AjPrintController 共用 report_aj_report，type 列区分），新增功能域类型时：
 
-1. 在 `dal/dataobject/ajreport/{子域}` 创建 DO（继承 BaseDO，物理表含 tenant_id 列与 version 乐观锁列，标注 `@KeySequence`）
-2. 在 `dal/mysql/ajreport/{子域}` 创建 Mapper（继承 `BaseMapperX`）
-3. 在 `controller/admin/ajreport/{子域}` 创建 VO 与 Controller，权限标识统一 `report:aj:模块:动作`
-4. 在 `service/ajreport/{子域}` 创建 Service；写操作加 `@LogRecord`（常量集中在 `enums/LogRecordConstants`）
-5. 在 `enums/ErrorCodeConstants` 的 AJ-Report 段（`1_003_002_xxx`）内按小模块分段顺延错误码
-6. 涉及敏感字段的接口按「最少披露」原则处理（参考 data-source/simple-list 与 get 的脱敏做法）
+1. 在 `enums/ajreport/report/AjReportTypeEnum` 新增类型与类型组常量（DOCUMENT_TYPES/SCREEN_TYPES/PRINT_TYPES 同型），并在字典 `report_aj_report_type` 种子 SQL 补字典项
+2. 在 `controller/admin/ajreport/{子域}` 创建 VO 与 Controller（报表元数据直接复用 `report/vo` 下的 AjReport 系列 VO），权限标识统一 `report:aj:模块:动作`
+3. 在 `service/ajreport/{子域}` 创建 Service；读报表元数据一律走 `AjReportMapper` 的 selectMeta*/selectWithContent* 方法（按 types 限定功能域、不读 content 大列），写操作走 `updateByIdAndVersion` 显式条件更新；写操作加 `@LogRecord`（常量集中在 `enums/LogRecordConstants`）
+4. 在 `enums/ErrorCodeConstants` 的 AJ-Report 段（`1_003_002_xxx`）内按小模块分段顺延错误码，或新开 `1_003_003_xxx` 段
+5. 涉及敏感字段的接口按「最少披露」原则处理（参考 data-source/simple-list 与 get 的脱敏做法）
 
 ### 扩展 UReport2 模板存储与缓存
 
@@ -269,7 +315,8 @@ UReport2 通过自定义 `ReportProvider` 把模板读写落到数据库，通�
 | jimubi-spring-boot-starter | 管理在父 POM | 积木仪表盘/大屏设计器 |
 | ureport2-spring-boot-starter（cn.iocoder.ureport2） | 2.0.1（yudao-dependencies 管理） | UReport2 中国式报表设计器、预览、导出；JDK8 适配分支 |
 | groovy | 管理在父 POM | AJ 数据集的 Groovy（javaBean）数据转换（本进程执行） |
-| pdfbox | 管理在父 POM | AJ Excel 报表导出 PDF |
+| fastjson2 | 管理在父 POM（模块 pom 引入） | Univer 快照与 AJ 报表内部对象序列化 |
+| pdfbox | 管理在父 POM | Excel/Word 报表导出 PDF、Word 打印与 PDF 套打输出 |
 | mongodb-driver-sync | Spring Boot 管理（optional） | AJ MongoDB 数据源只读文档查询；需要时在 yudao-server 引入 |
 | com.sap.cloud.db.jdbc:ngdbc | 管理在父 POM（optional） | AJ SAP HANA 数据源驱动（SAP Developer License） |
 | yudao-spring-boot-starter-redis | 框架管理 | UReport2 模板版本号缓存（StringRedisTemplate）、AJ 分享码输错计数 |
@@ -290,7 +337,7 @@ UReport2 通过自定义 `ReportProvider` 把模板读写落到数据库，通�
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/framework/jmreport/config/JmReportConfiguration.java | 积木报表配置类 |
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/framework/jmreport/core/service/JmReportTokenServiceImpl.java | 积木报表 Token 认证适配器 |
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/enums/ErrorCodeConstants.java | 错误码定义（GoView + UReport2 + AJ-Report） |
-| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/enums/LogRecordConstants.java | 操作日志常量（AJ 域 19 处 @LogRecord） |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/enums/LogRecordConstants.java | 操作日志常量（AJ 域约 20 处 @LogRecord） |
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/enums/PermissionConstants.java | 权限标识常量（report:ureport:* 与 report:aj:* 动态校验用） |
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/dal/mysql/goview/GoViewProjectMapper.java | 项目数据访问 Mapper |
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/controller/admin/ureport2/UReport2FileController.java | UReport2 模板列表/删除接口 |
@@ -303,11 +350,19 @@ UReport2 通过自定义 `ReportProvider` 把模板读写落到数据库，通�
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/framework/ureport2/core/cache/UReport2ReportDefinitionCache.java | 多实例模板缓存 |
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/framework/ureport2/core/web/UReport2SecurityFilter.java | /ureport/** 登录、租户、权限分级校验 |
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/framework/ureport2/core/util/UReport2FileNameUtils.java | 模板名称规范化与 db: 前缀处理 |
-| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/controller/admin/ajreport/report/AjReportController.java | AJ 报表目录 HTTP 接口（7 个端点） |
-| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/controller/admin/ajreport/dashboard/AjDashboardController.java | AJ 大屏 HTTP 接口（详情/保存/取数/导出/导入） |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/controller/admin/ajreport/report/AjReportController.java | AJ 报表看表入口 HTTP 接口（get-by-code） |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/controller/admin/ajreport/dashboard/AjDashboardController.java | AJ 大屏 HTTP 接口（CRUD/设计/取数/导出/导入，13 个端点） |
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/controller/admin/ajreport/dataset/AjDataSetController.java | AJ 数据集 HTTP 接口（CRUD/测试预览/导入导出/脚本校验） |
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/controller/admin/ajreport/datasource/AjDataSourceController.java | AJ 数据源 HTTP 接口（CRUD/连接测试/类型表单） |
-| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/controller/admin/ajreport/share/AjShareAccessController.java | AJ 匿名分享访问 HTTP 接口（@PermitAll + @TenantIgnore） |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/controller/admin/ajreport/document/AjDocumentController.java | AJ 数据报表 HTTP 接口（CRUD/设计/预览/导入/导出/打印，13 个端点） |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/controller/admin/ajreport/print/AjPrintController.java | AJ 打印模板 HTTP 接口（CRUD/设计/关联数据集取数，10 个端点） |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/controller/admin/ajreport/share/AjShareAccessController.java | AJ 匿名分享访问 HTTP 接口（@PermitAll + @TenantIgnore，11 个端点） |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/dal/mysql/ajreport/report/AjReportMapper.java | AJ 统一报表 Mapper（元数据/带内容查询、updateByIdAndVersion 显式条件更新） |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/framework/ajreport/core/excel/AjUniverSnapshotUtil.java | Univer 快照与内部模型互转入口（Excel 引擎） |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/framework/ajreport/core/word/AjWordPdfWriter.java | Word 报表服务端排版 PDF（打印载体，POI XWPF + PDFBox） |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/framework/ajreport/core/pdf/AjPdfWriter.java | PDF 套打服务端出 PDF |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/framework/ajreport/core/print/AjPrintContentValidator.java | HiPrint 打印模板内容最低安全校验 |
+| yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/service/ajreport/document/handler/AjDocumentHandler.java | 数据报表按类型分派的策略接口（Excel/Word/Pdf 三实现） |
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/framework/ajreport/config/AjReportProperties.java | AJ 配置类（yudao.report.ajreport.*） |
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/framework/ajreport/core/datasource/AjDataSourceExecutor.java | AJ 数据源取数执行器（按 Family 路由） |
 | yudao-module-report/src/main/java/cn/iocoder/yudao/module/report/framework/ajreport/core/cache/AjDataSetResultCache.java | AJ 数据集结果内存缓存（不走 Redis） |

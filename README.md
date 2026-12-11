@@ -2,7 +2,7 @@
 
 # yudao-skill-pro
 
-**基于芋道 ruoyi-vue-pro 的 AI 辅助开发知识库，让 Claude Code 生成符合项目规范的标准化代码**
+**芋道 ruoyi-vue-pro 的 AI 辅助开发约束规范，让 Harness  如(Claude Code) 生成符合项目规范的标准化代码**
 
 面向使用 Claude Code 等 AI 编程工具的后端开发者
 

@@ -103,7 +103,7 @@
 
 ### 2.3 获得表和字段的明细
 
-- **路径**: GET /infra/codegen/detail
+- **路径**: GET /infra/codegen/detail（兼容 GET /infra/codegen/get-detail，双路径等价）
 - **权限**: infra:codegen:query
 - **说明**: 获取指定表的表定义与字段定义明细。
 
@@ -147,7 +147,7 @@ CodegenColumnRespVO 字段：
 **业务逻辑**:
 1. 按 tableId 查询表定义 CodegenTableDO。
 2. 查询该表下全部字段定义 CodegenColumnDO 列表。
-3. 通过 CodegenConvert 拼装为 CodegenDetailRespVO（table + columns）返回。
+3. 通过 BeanUtils 将表与字段分别转换为 CodegenTableRespVO / CodegenColumnRespVO，在 Controller 内拼装为 CodegenDetailRespVO（table + columns）返回。
 
 ### 2.4 基于数据库的表结构，创建代码生成器的表和字段定义
 
@@ -246,8 +246,9 @@ CodegenColumnSaveReqVO 字段：
 1. 校验表定义存在，否则抛出"表定义不存在"。
 2. 若模板类型为【主子表的子表】，校验关联的主表存在（CODEGEN_MASTER_TABLE_NOT_EXISTS）。
 3. 若模板类型为【主子表的子表】，校验子表关联字段（subJoinColumnId）在字段列表中存在（CODEGEN_SUB_COLUMN_NOT_EXISTS）。
-4. 更新 codegen_table 表定义记录。
-5. 逐条更新 codegen_column 字段定义记录。
+4. 若模板类型为【树表】，校验树表父字段编号（treeParentColumnId）与名字字段编号（treeNameColumnId）属于本表已保存的字段定义（以 codegen_column 表中该表的字段为准，不使用请求提交的字段），否则抛出"树表的字段(id={})不存在，请检查"（1_001_004_015），防止引用不存在或属于其它表的字段。
+5. 更新 codegen_table 表定义记录。
+6. 逐条更新 codegen_column 字段定义记录。
 
 **错误码**:
 
@@ -256,12 +257,13 @@ CodegenColumnSaveReqVO 字段：
 | 1_001_004_004 | 表定义不存在 |
 | 1_001_004_010 | 主表(id={})定义不存在，请检查 |
 | 1_001_004_011 | 子表的字段(id={})不存在，请检查 |
+| 1_001_004_015 | 树表的字段(id={})不存在，请检查 |
 
 ### 2.6 基于数据库的表结构，同步数据库的表和字段定义
 
 - **路径**: PUT /infra/codegen/sync-from-db
 - **权限**: infra:codegen:update
-- **说明**: 以数据库最新表结构为准，同步指定表已导入的字段定义（新增/删除字段）。
+- **说明**: 以数据库最新表结构为准，增量同步指定表已导入的字段定义（新增/更新/删除字段，同名字段保留编号与用户配置）。
 
 **请求参数**: Query 参数
 
@@ -275,10 +277,10 @@ CodegenColumnSaveReqVO 字段：
 1. 校验表定义存在，否则抛出"表定义不存在"。
 2. 从原数据源重新读取该表的最新 TableInfo 结构（同样应用神通 OSCAR 的 TEXT→String 类型转换）。
 3. 校验表注释非空、字段非空、字段注释非空。
-4. 将数据库字段与已导入字段逐个对比（JDBC 类型、是否可空、是否主键、注释、字段位置），计算需要【修改】（删除后重建）的字段名集合。
-5. 计算【删除】的字段：数据库中已不存在、或属于需重建的字段。
-6. 若既无新增字段也无删除字段，抛出"同步失败，不存在改变"。
-7. 通过 CodegenBuilder 构建并批量插入新增/重建的字段，删除失效字段记录。
+4. 按数据库全部字段构建字段 DO 列表（ordinalPosition 从 1 开始；无主键时将第一个字段视为主键，与导入时一致），再按 columnName 与已导入字段做 diff，分出【新增】【同名】【删除】三组字段。
+5. 同名字段只对比库结构属性（dataType / columnComment / nullable / primaryKey / ordinalPosition）：无变化则跳过；有变化则沿用旧编号，仅更新这五个库结构属性。用户在界面配置的 javaType、javaField、字典、显示类型等均保留、不再被数据库覆盖（javaType 因无法区分默认值与用户配置而明确不覆盖）。
+6. 校验待删除的字段没有被树表（treeParentColumnId / treeNameColumnId）或子表（subJoinColumnId）的关联配置引用，否则抛出"同步失败，数据库已删除的字段({})仍被树表或子表的关联配置引用，请先修改生成配置"（1_001_004_016），拒绝同步。
+7. 若新增、更新、删除均无，抛出"同步失败，不存在改变"；否则批量插入新增字段、批量更新同名字段、删除失效字段记录。
 
 **错误码**:
 
@@ -289,6 +291,7 @@ CodegenColumnSaveReqVO 字段：
 | 1_001_004_007 | 同步失败，不存在改变 |
 | 1_001_004_008 | 数据库的表注释未填写 |
 | 1_001_004_009 | 数据库的表字段({})注释未填写 |
+| 1_001_004_016 | 同步失败，数据库已删除的字段({})仍被树表或子表的关联配置引用，请先修改生成配置 |
 
 ### 2.7 删除数据库的表和字段定义
 
@@ -356,7 +359,8 @@ CodegenColumnSaveReqVO 字段：
 
 **业务逻辑**:
 1. 校验表定义存在，否则抛出"表定义不存在"；校验字段列表非空，否则抛出"字段义不存在"。
-2. 若模板类型为【主子表的主表】，查询其全部子表；无子表则抛出"主表生成代码失败，原因：它没有子表"。
+2. 若模板类型为【树表】，校验树表父字段与名字字段属于本表已保存的字段定义，否则抛出"树表的字段(id={})不存在，请检查"（1_001_004_015）。
+3. 若模板类型为【主子表的主表】，查询其全部子表；无子表则抛出"主表生成代码失败，原因：它没有子表"。
 3. 逐个校验每个子表的关联字段（subJoinColumnId）存在，否则抛出"子表的字段(id={})不存在"。
 4. 根据数据源 URL 解析数据库类型 DbType（MySQL/OceanBase、Oracle、达梦 DM、神通 OSCAR、PostgreSQL、人大金仓 KingbaseES、SQL Server 等），菜单 SQL 模板按 DbType 输出对应方言分支（见 3.3）。
 5. 调用 CodegenEngine 执行生成：基于 Velocity 模板引擎，使用后端模板（Controller/VO/Service/Mapper/DO/错误码等）与前端模板渲染，填充表、字段、主子表等上下文变量（含绑定的 `codegenHelper` 模板 Helper，见 3.4），输出 Map&lt;文件路径, 代码&gt;。
@@ -372,6 +376,7 @@ CodegenColumnSaveReqVO 字段：
 | 1_001_004_012 | 主表生成代码失败，原因：它没有子表 |
 | 1_001_004_013 | 主子表规范化类名({})重复，请调整主表或子表类名 |
 | 1_001_004_014 | 主子表属性名({})重复，请调整主表字段、子表类名或关联关系 |
+| 1_001_004_015 | 树表的字段(id={})不存在，请检查 |
 
 ### 3.2 下载生成代码
 
@@ -388,7 +393,7 @@ CodegenColumnSaveReqVO 字段：
 **响应**: 非 CommonResult 包装，直接输出 zip 附件（文件名 codegen.zip）
 
 **业务逻辑**:
-1. 调用 generationCodes 生成代码（逻辑同 3.1 的第 1-5 步，含表/字段/主子表校验）。
+1. 调用 generateCodes 生成代码（逻辑同 3.1 的第 1-5 步，含表/字段/树表/主子表校验）。
 2. 将生成结果的文件路径与代码内容（UTF-8 流）通过 ZipUtil 打包为 zip 字节流。
 3. 通过 writeAttachment 将 zip 以附件形式写回响应，文件名为 codegen.zip。
 
@@ -402,6 +407,7 @@ CodegenColumnSaveReqVO 字段：
 | 1_001_004_012 | 主表生成代码失败，原因：它没有子表 |
 | 1_001_004_013 | 主子表规范化类名({})重复，请调整主表或子表类名 |
 | 1_001_004_014 | 主子表属性名({})重复，请调整主表字段、子表类名或关联关系 |
+| 1_001_004_015 | 树表的字段(id={})不存在，请检查 |
 
 ### 3.3 生成的菜单 SQL 与数据库方言
 

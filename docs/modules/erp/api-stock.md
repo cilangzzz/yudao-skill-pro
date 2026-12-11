@@ -73,7 +73,7 @@
 ### 1.3 更新仓库默认状态
 
 - **路径**: PUT /erp/warehouse/update-default-status
-- **权限**: erp:warehouse:update
+- **权限**: 已认证（无 @PreAuthorize）
 - **说明**: 设置/取消默认仓库；设置默认时会关闭其它仓库的默认标志，保证全局唯一默认仓库。
 
 **请求参数**（Query 参数）:
@@ -321,7 +321,7 @@
 | 1_030_404_000 | 操作失败，产品({})所在仓库({})的库存：{}，小于变更数量：{} |
 | 1_030_404_001 | 操作失败，产品({})所在仓库({})的库存不足 |
 
-（以上两个错误码由库存变更服务 `updateStockCountIncrement` 在入库/出库/调拨/盘点审核时抛出。）
+（以上两个错误码由库存变更服务 `updateStockCountIncr` 在入库/出库/调拨/盘点审核时抛出。）
 
 ### 2.4 导出产品库存 Excel
 
@@ -657,7 +657,7 @@
 
 **业务逻辑**:
 1. ExcelUtils.read 解析为 ErpStockInItemImportExcelVO 列表。
-2. 调用通用明细解析服务 ErpProductItemImportService.importItems(list)（详见 [code-patterns.md](code-patterns.md)「Excel 导入」一节）：出入库类按「仓库名称」单仓库解析，仓库不存在记入 failureNames；账面库存按「产品 + 仓库」查询填充 stockCount；产品单价为空时取产品采购价。
+2. 调用通用明细解析服务 ErpProductItemImportService.importProductItemList(list)（详见 [code-patterns.md](code-patterns.md)「Excel 导入」一节）：出入库类按「仓库名称」单仓库解析，仓库不存在记入 failureNames；账面库存按「产品 + 仓库」查询填充 stockCount；产品单价为空时取产品采购价。
 
 **错误码**:
 
@@ -903,7 +903,7 @@
 
 **业务逻辑**:
 1. ExcelUtils.read 解析为 ErpStockOutItemImportExcelVO 列表。
-2. 调用通用明细解析服务 ErpProductItemImportService.importItems(list)：出入库类按「仓库名称」单仓库解析，仓库不存在记入 failureNames；账面库存按「产品 + 仓库」查询填充 stockCount；产品单价为空时取产品采购价。
+2. 调用通用明细解析服务 ErpProductItemImportService.importProductItemList(list)：出入库类按「仓库名称」单仓库解析，仓库不存在记入 failureNames；账面库存按「产品 + 仓库」查询填充 stockCount；产品单价为空时取产品采购价。
 
 **错误码**:
 
@@ -1150,7 +1150,7 @@
 
 **业务逻辑**:
 1. ExcelUtils.read 解析为 ErpStockMoveItemImportExcelVO 列表。
-2. 调用通用明细解析服务 ErpProductItemImportService.importItems(list)：调拨类按「调出仓库 + 调入仓库」两列解析，任一仓库不存在记入 failureNames；账面库存按「产品 + 调出仓库」查询填充 stockCount；产品单价为空时取产品采购价。
+2. 调用通用明细解析服务 ErpProductItemImportService.importProductItemList(list)：调拨类按「调出仓库 + 调入仓库」两列解析，任一仓库不存在记入 failureNames；账面库存按「产品 + 调出仓库」查询填充 stockCount；产品单价为空时取产品采购价。
 
 **错误码**:
 
@@ -1393,7 +1393,7 @@
 
 **业务逻辑**:
 1. ExcelUtils.read 解析为 ErpStockCheckItemImportExcelVO 列表。
-2. 调用通用明细解析服务 ErpProductItemImportService.importItems(list)（详见 [code-patterns.md](code-patterns.md)「Excel 导入」一节）：盘点类按「仓库名称」单仓库解析；账面库存按「产品 + 仓库」后端实时查询；「实际库存」必填（为空记入 failureNames），数量 count 由后端按「实际库存 − 账面库存」计算盈亏，Excel 中不填数量。
+2. 调用通用明细解析服务 ErpProductItemImportService.importProductItemList(list)（详见 [code-patterns.md](code-patterns.md)「Excel 导入」一节）：盘点类按「仓库名称」单仓库解析；账面库存按「产品 + 仓库」后端实时查询；「实际库存」必填（为空记入 failureNames），数量 count 由后端按「实际库存 − 账面库存」计算盈亏，Excel 中不填数量。
 
 **错误码**:
 

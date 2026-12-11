@@ -539,4 +539,4 @@
 - 设备消息触发（executeSceneRuleByDevice）：通过设备缓存获取租户上下文 → 按产品/设备匹配启用中的场景（缓存）→ 逐个触发器调用 IotSceneRuleMatcherManager 匹配 + 评估条件组（组间"或"、组内"且"）→ 执行匹配到的 IotSceneRuleAction 动作 → 更新 lastTriggerTime
 - 定时触发（executeSceneRuleByTimer）：校验场景存在、启用且含 TIMER 触发器 → 评估条件组（无条件组直接执行）→ 在场景租户上下文中执行动作
 
-**错误码段说明**: 本域错误码位于 1-050-010 / 1-050-011 / 1-050-012 段；`yudao-module-iot-gateway` 的 ErrorCodeConstants（1_051_000_000 段）包含设备认证（DEVICE_AUTH_FAIL、DEVICE_TOKEN_EXPIRED）、设备信息（DEVICE_NOT_EXISTS）与设备透传/数据解析脚本（1_051_003_000 段），与本域接口无直接关联。
+**错误码段说明**: 本域错误码位于 1_050_010 / 1_050_011 / 1_050_012 段；`yudao-module-iot-gateway` 的 ErrorCodeConstants（1_051_000_000 段）包含设备认证（DEVICE_AUTH_FAIL、DEVICE_TOKEN_EXPIRED）、设备信息（DEVICE_NOT_EXISTS）与设备透传/数据解析脚本（1_051_003_000 段），与本域接口无直接关联。

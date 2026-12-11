@@ -96,7 +96,7 @@ cn.iocoder.yudao.framework.mybatis.core.dataobject.BaseDO        （框架通用
 | defaultStatus | Boolean | default_status | 是否默认收件地址（true 为默认） |
 
 **继承**: BaseDO
-**索引**: 源码未声明额外索引；常规查询路径为 `selectListByUserIdAndDefaulted`（`MemberAddressMapper`，按 user_id + 可选 default_status 过滤）
+**索引**: 源码未声明额外索引；常规查询路径为 `selectListByUserIdAndDefaultStatus`（`MemberAddressMapper`，按 user_id + 可选 default_status 过滤）
 
 #### MemberConfigDO (member_config)
 

@@ -21,7 +21,7 @@
 | accountId | Long | 是 | @NotNull | 公众号账号的编号 |
 | menus | List&lt;Menu&gt; | 是 | @NotEmpty、@Valid（级联校验） | 菜单数组 |
 
-**Menu 结构（继承 MpMenuBaseVO，一级/二级菜单通用）**:
+**Menu 结构（MpMenuSaveReqVO 内嵌类，一级/二级菜单通用）**:
 
 | 字段 | 类型 | 必填 | 校验规则 | 说明 |
 |-----|------|------|---------|------|
@@ -123,7 +123,7 @@
 
 **业务逻辑**:
 1. 调用 Mapper 的 selectListByAccountId 查询该账号下的全部菜单记录。
-2. 通过 MpMenuConvert 转换为 MpMenuRespVO 列表返回（父子关系由前端按 parentId 组装）。
+2. 通过 BeanUtils.toBean 转换为 MpMenuRespVO 列表返回（父子关系由前端按 parentId 组装）。
 
 ## 补充说明
 

@@ -134,11 +134,11 @@
 |-----|---------|------|
 | 统一台账入口（内部 BO 封装） | `ErpStockRecordService.createStockRecord(ErpStockRecordCreateReqBO)`，被 purchase-in/purchase-return/sale-out/sale-return/stock-in/stock-out/stock-move/stock-check 共 8 个 ServiceImpl 调用 | 所有出入库变动收敛到一个事务入口：先更新 erp_stock 余量（不足则报 STOCK_COUNT_NEGATIVE），再写 erp_stock_record 流水，避免各单据各自维护库存逻辑 |
 | 单据-明细主子表模式 | 各订单/出入库/退货/付款收款 Service | 主表与明细同事务级联保存；明细行携带业务回链字段（orderItemId、bizType/bizId）支撑跨单据数量校验与核销 |
-| 枚举状态机 | `ErpAuditStatus`（PROCESS=10 未审核 / APPROVE=20 已审核）+ `DictTypeConstants`（erp_audit_status、erp_stock_record_biz_type 字典） | 全模块单据审核/反审核统一状态语义，预留接入 BPM 工作流的 TODO |
+| 枚举状态机 | `ErpAuditStatus`（PROCESS=10 未审核 / APPROVE=20 已审核）+ `DictTypeConstants`（erp_audit_status、erp_stock_record_biz_type 字典） | 全模块单据审核/反审核统一状态语义 |
 
 ## 依赖关系
 - **上游**（本模块依赖）:
-  - 业务模块：yudao-module-system（唯一业务依赖，经 pom 引入；代码中 19 个类共 23 处调用 `AdminUserApi`（13 处 `getUserMap`、10 处 `validateUser`），查询用户昵称用于单据创建人/审核人展示）
+  - 业务模块：yudao-module-system（唯一业务依赖，经 pom 引入；代码中 19 个类引用 `AdminUserApi`、共 23 处方法调用（13 处 `getUserMap`、10 处 `validateUser`），查询用户昵称用于单据创建人/审核人展示）
   - framework starter：yudao-spring-boot-starter-web、yudao-spring-boot-starter-security、yudao-spring-boot-starter-mybatis、yudao-spring-boot-starter-redis、yudao-spring-boot-starter-excel、yudao-spring-boot-starter-test
 - **下游**（依赖本模块）: 仅 yudao-server（装配入口）依赖本模块，无其它业务模块依赖 erp。注意：当前仓库根 `pom.xml` 的 `<module>yudao-module-erp</module>` 与 `yudao-server/pom.xml` 的 erp 依赖均默认**注释**（为保证编译速度），使用前需手动取消注释。
 

@@ -13,7 +13,7 @@
 **解决**: 保持现有模式：Controller 里只做渠道解析，租户内操作统一交给 Service 层包裹的 `TenantUtils.execute(channel.getTenantId(), ...)`。例如 `PayOrderServiceImpl.notifyOrder(Long channelId, PayOrderRespDTO notify)`：
 
 ```java
-PayChannelDO channel = channelService.validPayChannel(channelId);
+PayChannelDO channel = channelService.validatePayChannel(channelId);
 TenantUtils.execute(channel.getTenantId(), () -> getSelf().notifyOrder(channel, notify));
 ```
 
@@ -65,7 +65,7 @@ TenantUtils.execute(channel.getTenantId(), () -> getSelf().notifyOrder(channel, 
 
 ### 3.1 回调幂等靠 CAS 条件更新，并发重复回调抛异常属预期行为
 
-**问题**: 支付渠道会重复推送回调（如支付宝/微信先有支付结果直接返回、后又推回调）。`PayOrderServiceImpl.updateOrderSuccess` 等更新都走 `updateByIdAndStatus(id, 期望旧状态, 新状态)`，更新数为 0 时抛 `PAY_ORDER_STATUS_IS_NOT_WAITING`；`submitOrder` 里同步触发 `getSelf().notifyOrder(...)` 时也可能因此抛异常。
+**问题**: 支付渠道会重复推送回调（如支付宝/微信先有支付结果直接返回、后又推回调）。`PayOrderServiceImpl.updateOrderExtensionSuccess` 等更新都走 `updateByIdAndStatus(id, 期望旧状态, 新状态)`，更新数为 0 时抛 `PAY_ORDER_STATUS_IS_NOT_WAITING`；`submitOrder` 里同步触发 `getSelf().notifyOrder(...)` 时也可能因此抛异常。
 
 **原因**: 状态流转（WAITING → SUCCESS → REFUND / CLOSED）不加悲观锁，全部依赖"旧状态匹配才更新"的乐观并发控制；已在代码注释中说明这是已知并发场景（参考 yudao-cloud issue I8SM9H）。
 

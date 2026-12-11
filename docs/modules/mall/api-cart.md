@@ -90,14 +90,14 @@
 
 **响应**: CommonResult&lt;Boolean&gt;（固定 true）
 
-**业务逻辑**（`CartServiceImpl#deleteCart`）: 按 `ids + userId` 查询归属当前用户的购物车项，列表为空直接返回（不报错），否则按查到的记录 id 集合 `deleteByIds` 批量标记删除——传入不属于本人或已删除的 id 会被静默忽略。
+**业务逻辑**（`CartServiceImpl#deleteCartList`）: 按 `ids + userId` 查询归属当前用户的购物车项，列表为空直接返回（不报错），否则按查到的记录 id 集合 `deleteByIds` 批量标记删除——传入不属于本人或已删除的 id 会被静默忽略。
 
 ### 1.6 查询用户在购物车中的商品数量
 - **路径**: GET /trade/cart/get-count
 - **权限**: 仅需 App 登录
-- **说明**: 返回当前用户购物车商品总数量（`selectSumByUserId` 对 `count` 求和）
+- **说明**: 返回当前用户购物车商品总数量（`selectSumCountByUserId` 对 `count` 求和）
 - **响应**: CommonResult&lt;Integer&gt;
-- **备注**: 源码 `CartServiceImpl#getCartCount` 留有 `// TODO 芋艿：需要算上 selected`，当前求和不区分是否选中；角标展示如需只统计选中项，需在扩展时自行过滤。
+- **备注**: 只统计已选中（`selected = true`）的购物项，源码 `CartMapper#selectSumCountByUserId` 查询条件带 `.eq("selected", true)`（注释「只计算选中的」），适合角标展示；如需包含未选中项需在扩展时另行统计。
 
 ### 1.7 查询用户的购物车列表
 - **路径**: GET /trade/cart/list

@@ -75,7 +75,7 @@
 | id | Long | 是 | @NotNull | 支付单编号 |
 | channelCode | String | 是 | @NotEmpty | 支付渠道编码 |
 | channelExtras | Map&lt;String, String&gt; | 否 | - | 渠道额外参数（如微信公众号需 openid） |
-| displayMode | String | 否 | - | 展示模式（见 PayDisplayModeEnum，不传则用渠道默认） |
+| displayMode | String | 否 | - | 展示模式（见 PayOrderDisplayModeEnum，不传则用渠道默认） |
 | returnUrl | String | 否 | @URL | 支付完成后的回跳地址 |
 
 **响应**: CommonResult&lt;AppPayOrderSubmitRespVO&gt;（继承 PayOrderSubmitRespVO）
@@ -213,7 +213,7 @@
 | refundStatus | Integer | 退款状态（见 PayRefundStatusEnum） |
 
 **业务逻辑**:
-1. 调用 `getWalletRechargePackagePage(userId, MEMBER, pageReqVO, true)`（`payStatus=true` 仅查已支付）；
+1. 调用 `getWalletRechargePage(userId, MEMBER, pageReqVO, true)`（`payStatus=true` 仅查已支付）；
 2. 空结果返回空分页；
 3. 批量查询分页内 `payOrderId` 对应的支付订单，拼接渠道信息后转换返回。
 

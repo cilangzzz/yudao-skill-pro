@@ -203,7 +203,7 @@
 **业务逻辑**:
 1. validateModelManager：校验模型存在（租户过滤），且当前登录用户位于 metaInfo.managerUserIds 中，否则分别抛 MODEL_NOT_EXISTS / MODEL_UPDATE_FAIL_NOT_MANAGER
 2. 将请求 VO 拷贝到 Model
-3. 保存模型基础信息与流程图（BPMN XML，或仿钉钉 JSON 转换为 BpmnModel 后保存）
+3. 保存模型基础信息与流程图（BPMN XML，或仿钉钉 JSON 转换为 BpmnModel 后保存）；SIMPLE 设计器模型保存前先经 validateSimpleModel（校验审批超时【自动跳转】目标节点有效，抛 1_009_002_010）与 validateSimpleModelButtons（遍历校验所有节点操作按钮）
 
 **错误码**:
 
@@ -211,6 +211,7 @@
 |-------|------|
 | 1_009_002_001 | 流程模型不存在 |
 | 1_009_002_007 | 操作流程失败，原因：你不是该流程({})的管理员 |
+| 1_009_002_010 | 保存流程失败，原因：审批节点({})的超时自动跳转节点无效，只能跳转到其它人工审批的审批节点（审批人不能是自选），并且两者都不能位于并行分支、包容分支内 |
 
 ### 1.7 批量修改模型排序
 
@@ -255,10 +256,10 @@
 
 **业务逻辑**:
 1. validateModelManager 校验模型存在且当前用户是管理员，并解析 metaInfo
-2. 读取 BPMN XML 并校验流程图：BpmnModel 解析非空；必须存在开始事件；所有 UserTask 的 name 非空；首个用户任务（BPMN 设计器取第 1 个，SIMPLE 设计器首个固定为发起人、取第 2 个）的审批人策略不能是“审批人自选”
+2. 读取 BPMN XML 并校验流程图：BpmnModel 解析非空；必须存在开始事件；所有 UserTask 的 name 非空；首个用户任务（BPMN 设计器取第 1 个，SIMPLE 设计器首个固定为发起人、取第 2 个）的审批人策略不能是“审批人自选”；BPMN 设计器流程不允许配置超时【自动跳转】边界事件（抛 1_009_002_011）
 3. validateFormConfig 校验表单配置：formType 为空、NORMAL 类型 formId 为空或表单不存在、CUSTOM 类型提交/查看路径为空时抛错
 4. taskCandidateInvoker.validateBpmnConfig 校验所有用户任务已配置审批人
-5. 读取仿钉钉 JSON，调用 createProcessDefinition：创建 Deployment（禁用 XML Schema 校验）、设置流程定义分类、校验 key/name 与模型一致、插入拓展表 BpmProcessDefinitionInfoDO（NORMAL 表单时冗余 formConf/formFields）
+5. 读取仿钉钉 JSON，SIMPLE 设计器先经 validateSimpleModel 与 validateSimpleModelTimeoutJumpMatch 校验（超时自动跳转配置与流程图一致，否则抛 1_009_002_012），再调用 createProcessDefinition：创建 Deployment（禁用 XML Schema 校验）、设置流程定义分类、校验 key/name 与模型一致、插入拓展表 BpmProcessDefinitionInfoDO（NORMAL 表单时冗余 formConf/formFields）
 6. 将旧的流程定义挂起，保证仅最新部署的流程定义可发起
 7. 更新 Model 的 deploymentId 并保存
 
@@ -273,13 +274,13 @@
 | 1_009_002_006 | 部署流程失败，原因：BPMN 流程图中，用户任务({})的名字不存在 |
 | 1_009_002_007 | 操作流程失败，原因：你不是该流程({})的管理员 |
 | 1_009_002_008 | 部署流程失败，原因：首个任务({})的审批人不能是【审批人自选】 |
-| 1_009_002_011 | 部署流程失败，原因：审批节点({})的超时执行动作【自动跳转】仅支持仿钉钉设计器（见下方说明，本分支当前未启用） |
-| 1_009_002_012 | 部署流程失败，原因：审批节点({})的超时自动跳转配置与流程图不一致，请在仿钉钉设计器中重新保存（见下方说明，本分支当前未启用） |
+| 1_009_002_011 | 部署流程失败，原因：审批节点({})的超时执行动作【自动跳转】仅支持仿钉钉设计器 |
+| 1_009_002_012 | 部署流程失败，原因：审批节点({})的超时自动跳转配置与流程图不一致，请在仿钉钉设计器中重新保存 |
 | 1_009_010_000 | 动态表单不存在 |
 | 1_009_003_000 | 流程定义的标识期望是({})，当前是({}) |
 | 1_009_003_001 | 流程定义的名字期望是({})，当前是({}) |
 
-> 说明（v2026.11 合并差异）：upstream 06d62ed5b7 在 `deployModel` / `updateSimpleModel` 中增加了审批超时【自动跳转】的部署校验（抛 1_009_002_010/011/012），本仓库同步 JDK8 兼容分支时该段校验在 `BpmModelServiceImpl` 中被合并丢弃，仅保留了错误码常量与测试用例；当前分支部署时不做该校验，只在运行时由 `BpmTaskUpdateServiceImpl.jumpTaskWhenTimeout` 重新复核 `SimpleModelUtils.isValidTimeoutJump`，不满足时静默不跳转（见 pitfalls.md 9.2/9.5）。
+> 说明（v2026.12 同步）：审批超时【自动跳转】的部署期校验已在本分支启用——`saveModel` 保存 SIMPLE 模型前调用 `validateSimpleModel` / `validateSimpleModelButtons`（SIMPLE 类型抛 1_009_002_010）；`deployModel` 对 SIMPLE 设计器校验 SIMPLE 模型与 BPMN 流程图的超时自动跳转配置一致（`validateSimpleModelTimeoutJumpMatch`，不一致抛 1_009_002_012），对 BPMN 设计器直接拒绝超时自动跳转边界事件（抛 1_009_002_011）。运行时仍由 `BpmTaskUpdateServiceImpl.jumpTaskWhenTimeout` 复核 `SimpleModelUtils.isValidTimeoutJump`，不满足时静默不跳转（见 pitfalls.md 9.2）。
 
 ### 1.9 修改模型的状态
 
@@ -449,9 +450,10 @@
 
 **业务逻辑**:
 1. validateModelManager 校验模型存在且当前用户是管理员
-2. 将仿钉钉 JSON 转换为 BpmnModel（SimpleModelUtils.buildBpmnModel）
-3. 保存 BPMN XML 到模型
-4. 保存 JSON 数据到模型
+2. validateSimpleModel / validateSimpleModelButtons 校验 SIMPLE 模型配置（超时自动跳转目标无效抛 1_009_002_010）
+3. 将仿钉钉 JSON 转换为 BpmnModel（SimpleModelUtils.buildBpmnModel）
+4. 保存 BPMN XML 到模型
+5. 保存 JSON 数据到模型
 
 **错误码**:
 
@@ -459,7 +461,7 @@
 |-------|------|
 | 1_009_002_001 | 流程模型不存在 |
 | 1_009_002_007 | 操作流程失败，原因：你不是该流程({})的管理员 |
-| 1_009_002_010 | 保存流程失败，原因：审批节点({})的超时自动跳转节点无效（见 1.8 说明，本分支当前未启用） |
+| 1_009_002_010 | 保存流程失败，原因：审批节点({})的超时自动跳转节点无效 |
 
 ---
 

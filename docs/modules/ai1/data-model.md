@@ -155,7 +155,7 @@ Agent 编排配置：模型 + 系统指令 + 技能/MCP/知识库绑定与开关
 
 ### 4.3 AiToolDO (ai1_tool, BaseDO)
 
-AI 工具登记表：name 必须能解析为容器内 ToolCallback Bean（如 directory_list、weather_query、user_profile_query）。
+AI 工具登记表：name 必须能解析为容器内 ToolCallback Bean（如 directory_list、user_profile_query）。
 
 | 字段 | 类型 | 数据库列 | 说明 |
 |------|------|---------|------|

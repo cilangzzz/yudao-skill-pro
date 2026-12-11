@@ -63,7 +63,7 @@ public void deleteDeviceCache0(IotDeviceDO device) { }
 
 **问题**: 批量改设备分组、绑定/解绑网关后偶发读到旧设备数据，且旧值会**一直留在 Redis 里**（直到下次写操作），不是一次性的读到旧值。
 
-**原因**: `IotDeviceServiceImpl#updateDeviceGroup`、`#bindDeviceGateway`、`#unbindDeviceGateway` 都是 `@Transactional`，但 `deleteDeviceCache(devices)` 在事务**提交前**执行：清缓存 → 另一线程从 DB 读到未提交前旧数据并回填缓存 → 事务提交。DB 已是新值、缓存却是旧值。`IotThingModelServiceImpl` 的写方法（`@Transactional` 内调 `deleteThingModelListCache`）同理。
+**原因**: `IotDeviceServiceImpl#updateDeviceListGroup`、`#bindDeviceGateway`、`#unbindDeviceGateway` 都是 `@Transactional`，但 `deleteDeviceCache(devices)` 在事务**提交前**执行：清缓存 → 另一线程从 DB 读到未提交前旧数据并回填缓存 → 事务提交。DB 已是新值、缓存却是旧值。`IotThingModelServiceImpl` 的写方法（`@Transactional` 内调 `deleteThingModelListCache`）同理。
 
 **解决**: 把缓存清理挪到事务提交后执行（`TransactionSynchronization.afterCommit`），或采用「先更新 DB → 清缓存 → 延迟再清一次」的双重删除；至少要意识到该窗口的存在，排查这类不一致时先看是否处于事务方法内。
 
@@ -81,7 +81,7 @@ public void deleteDeviceCache0(IotDeviceDO device) { }
 
 **问题**: Excel 批量导入设备时，部分行失败是正常的（记录在 `failureDeviceNames`），但有两个意外：① 某行抛出非 `ServiceException` 的异常（如 NPE）时，**整批已成功的导入全部回滚**，前端却拿到的是逐行结果；② Excel 里 deviceName 与**其他产品**下已有设备同名时，不会新建，而是错误地更新了那个产品下的设备（或报「设备标识已经存在」）。
 
-**原因**: `IotDeviceServiceImpl#importDevice` 标注 `@Transactional(rollbackFor = Exception.class)`，循环内 `catch (ServiceException)` 继续处理下一行（此时不会回滚，之前已插入的设备随事务提交），其他异常则整体回滚。而存在性判断用的是 `deviceMapper.selectByDeviceName(importDevice.getDeviceName())`——`IotDeviceMapper#selectByDeviceName` 只按 deviceName 查询、不带 productKey；设备名唯一性约束实际是「同一 productKey 下唯一」（`validateCreateDeviceParam` 用的是 `selectByProductKeyAndDeviceName`），跨产品同名合法。
+**原因**: `IotDeviceServiceImpl#importDeviceList` 标注 `@Transactional(rollbackFor = Exception.class)`，循环内 `catch (ServiceException)` 继续处理下一行（此时不会回滚，之前已插入的设备随事务提交），其他异常则整体回滚。而存在性判断用的是 `deviceMapper.selectByDeviceName(importDevice.getDeviceName())`——`IotDeviceMapper#selectByDeviceName` 只按 deviceName 查询、不带 productKey；设备名唯一性约束实际是「同一 productKey 下唯一」（`validateCreateDeviceParam` 用的是 `selectByProductKeyAndDeviceName`），跨产品同名合法。
 
 **解决**: 导入前确认 Excel 内设备名跨产品无重名；期望「失败行不影响成功行」时，不要依赖该方法处理会抛非 ServiceException 异常的脏数据。若要修代码，应把导入的存在性判断改为按 `productKey + deviceName` 查询。
 
@@ -135,9 +135,9 @@ public void deleteDeviceCache0(IotDeviceDO device) { }
 
 **问题**: 对同一设备并发创建两个升级任务都能成功，设备出现两条「进行中」记录；此后设备上报升级进度可能记到**另一个任务**的记录上，任务统计（成功/失败数）失真。
 
-**原因**: `IotOtaTaskServiceImpl#createOtaTask` 只校验固件存在、同一固件下任务名不重复、设备范围（`validateOtaTaskDeviceScope`），**没有校验设备是否已在其它进行中任务里**，事务内插入任务后直接为设备批量创建升级记录，因此同一设备可以同时出现在多个进行中任务中。`IotOtaTaskRecordServiceImpl#updateOtaRecordProgress` 按设备查询 `IN_PROCESS_STATUSES` 的记录，`records.size() > 1` 只 `log.warn`，然后 `CollUtil.getFirst(records)` 取第一条更新，进度可能记到另一个任务的记录上。另外 `IotOtaUpgradeJob` 源码自注两个 TODO：逐条查询存在 N+1、离线设备直接跳过推送（「当前逻辑跳过了离线的设备，但未充分利用 MQTT 的离线消息能力」），设备离线期间的 PENDING 记录只能等下次在线后被推送。
+**原因**: `IotOtaTaskServiceImpl#createOtaTask` 只校验固件存在、同一固件下任务名不重复、设备范围（`validateOtaTaskDeviceScope`），**没有校验设备是否已在其它进行中任务里**，事务内插入任务后直接为设备批量创建升级记录，因此同一设备可以同时出现在多个进行中任务中。`IotOtaTaskRecordServiceImpl#updateOtaTaskRecordProgress` 按设备查询 `IN_PROCESS_STATUSES` 的记录，`records.size() > 1` 只 `log.warn`，然后 `CollUtil.getFirst(records)` 取第一条更新，进度可能记到另一个任务的记录上。另外 `IotOtaUpgradeJob` 源码自注两个 TODO：逐条查询存在 N+1、离线设备直接跳过推送（「当前逻辑跳过了离线的设备，但未充分利用 MQTT 的离线消息能力」），设备离线期间的 PENDING 记录只能等下次在线后被推送。
 
-**解决**: 创建任务时在业务上避免同一设备重复纳入进行中任务；若开放 API，建议增加「设备维度进行中唯一」校验（数据库唯一索引或分布式锁）。发现某设备有多条进行中记录时，以 `updateOtaRecordProgress` 的 warn 日志定位并手工取消多余记录。
+**解决**: 创建任务时在业务上避免同一设备重复纳入进行中任务；若开放 API，建议增加「设备维度进行中唯一」校验（数据库唯一索引或分布式锁）。发现某设备有多条进行中记录时，以 `updateOtaTaskRecordProgress` 的 warn 日志定位并手工取消多余记录。
 
 ### 6.2 从缓存获取设备后未判空的 NPE 风险；场景触发器匹配存在「首个不匹配即返回」
 
@@ -167,7 +167,7 @@ public void deleteDeviceCache0(IotDeviceDO device) { }
 
 **原因**: `IotDeviceShadowServiceImpl#getOrCreateShadow` 先读 Redis（`iot:device_shadow:{deviceId}`，TTL 60s，源码注释「仅用于展示，允许在缓存过期前读到旧影子」），未命中才读 DB；DB 无记录时**懒创建**，默认 `status=ENABLE`。只有 `updateDesiredState` 会读 DB 校验开关，停用时抛 `DEVICE_SHADOW_NOT_ENABLED`（1_050_007_100）；`get` 不会因停用而报错。`resetShadow`/`resetDeviceShadow0` 清空 desired、reported、metadata 并把 version 归 0，**不删除记录**。
 
-**解决**: 不要用 `get` 是否成功判断影子是否启用，开关状态以 `status` 字段为准；写操作后缓存会被主动删除，读到的旧值只可能出现在缓存未被清理的窗口（最多 60s），排障时先看 Redis key。reset 是「清空状态、版本归零」，不是删除；需要彻底移除请删设备（`deleteByDeviceId`）。
+**解决**: 不要用 `get` 是否成功判断影子是否启用，开关状态以 `status` 字段为准；写操作后缓存会被主动删除，读到的旧值只可能出现在缓存未被清理的窗口（最多 60s），排障时先看 Redis key。reset 是「清空状态、版本归零」，不是删除；需要彻底移除请删设备（`deleteShadowByDeviceId`）。
 
 ### 8.2 设备上报的 version=-1 是「清空」语义；属性数上限 128，乐观锁冲突重试 3 次
 

@@ -47,7 +47,7 @@ TradeOrderPageItemRespVO 继承 TradeOrderBaseVO（公共字段见 1.3 节附表
 
 ### 1.2 获得交易订单统计
 
-- **路径**: GET /trade/order/summary
+- **路径**: GET /trade/order/summary（别名路径 GET /trade/order/get-summary，两者等价）
 - **权限**: trade:order:query
 - **说明**: 按与分页相同的筛选条件，统计订单数量、订单金额、退款单数与退款金额。
 
@@ -199,7 +199,7 @@ TradeOrderItemBaseVO（订单项公共字段）:
 
 **响应**: CommonResult&lt;TradeOrderDetailRespVO&gt;（仅订单基础字段，无订单项/日志等附加信息）
 
-**业务逻辑**: 1. 按自提核销码查询订单（selectOneByPickUpVerifyCode）。2. 转换为详情 VO 返回（不组装订单项与用户信息）。
+**业务逻辑**: 1. 按自提核销码查询订单（selectByPickUpVerifyCode）。2. 转换为详情 VO 返回（不组装订单项与用户信息）。
 
 ## 2. 订单操作
 

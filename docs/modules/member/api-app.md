@@ -68,7 +68,7 @@
 | /member/address/get-default | GET | 获得默认的用户收件地址 | 无 → AppAddressRespVO |
 | /member/address/list | GET | 获得用户收件地址列表 | 无 → List\<AppAddressRespVO\> |
 
-**业务逻辑要点**: 增删改查均按「当前登录用户 + 地址编号」双重校验，地址不存在抛 `1_004_004_000`；设为默认地址时自动取消该用户原默认地址（`updateDefault`）；创建第 1 条地址自动设为默认。`AppAddressRespVO` 含 id/name/mobile/areaId/areaName/detailAddress/defaultStatus/createTime。
+**业务逻辑要点**: 增删改查均按「当前登录用户 + 地址编号」双重校验，地址不存在抛 `1_004_004_000`；创建/更新时传 `defaultStatus=true` 会自动取消该用户原默认地址（服务端不会自动把第 1 条地址设为默认，是否默认由请求参数决定）。`AppAddressRespVO` 含 id/name/mobile/areaId/areaName/detailAddress/defaultStatus/createTime。
 
 ### 社交用户 (AppSocialUserController)
 

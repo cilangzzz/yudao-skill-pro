@@ -1,6 +1,6 @@
 # MCP 工具接口 (AiMcpController)
 
-> 管理 AI1 模块接入的 MCP（Model Context Protocol）服务：维护「远程 Streamable HTTP（`http`）/ 本地 stdio 进程（`stdio`）」两种传输方式的连接配置（平铺列 + config JSON 双写存储），提供「按表单连接配置」的连通测试（initialize + tools/list）、允许工具清单与工具快照、市场公开机制与控制台查询。Agent 通过 `mcpIds` 绑定 MCP 服务，会话生成时由 `tool/mcp` 包的 `AiMcpToolProvider`（`AiToolProvider` SPI 实现）把允许的 MCP 工具桥接为 Spring AI `ToolCallback`，工具数量超过阈值（`yudao.ai1.tool.mcp-tool-search-threshold`，默认 10）时自动降级为 `mcp_tool_search + mcp_tool_call` 两个代理工具。
+> 管理 AI1 模块接入的 MCP（Model Context Protocol）服务：维护「远程 Streamable HTTP（`http`）/ 本地 stdio 进程（`stdio`）」两种传输方式的连接配置（平铺列 + config JSON 双写存储），提供「按表单连接配置」的连通测试（initialize + tools/list）、允许工具清单与工具快照、市场公开机制与控制台查询。Agent 通过 `mcpIds` 绑定 MCP 服务，会话生成时由 `tool/mcp` 包的 `AiMcpToolProvider`（`AiToolProvider` SPI 实现）把允许的 MCP 工具桥接为 Spring AI `ToolCallback`，工具数量超过阈值（`yudao.ai1.mcp.tool-search-threshold`，默认 10）时自动降级为 `mcp_tool_search + mcp_tool_call` 两个代理工具。
 >
 > 共 1 个 Controller、11 个端点。「我的」类接口按所有者归属校验（`MCP_NOT_OWNER`，1_040_021_007）；控制台只保留查询与公开/不公开。
 

@@ -111,10 +111,10 @@
 **响应**: `CommonResult<Boolean>`，固定返回 `true`。
 
 **业务逻辑**:
-1. 按 id 调用 Mapper `selectById` 查询错误日志。
-2. 记录不存在时抛出 `API_ERROR_LOG_NOT_FOUND`（1_001_002_000）。
+1. 校验目标处理状态白名单：processStatus 只能为 `DONE(1)`（已处理）或 `IGNORE(2)`（已忽略），否则抛出 `API_ERROR_LOG_PROCESS_STATUS_INVALID`（1_001_002_002）。
+2. 按 id 调用 Mapper `selectById` 查询错误日志；记录不存在时抛出 `API_ERROR_LOG_NOT_FOUND`（1_001_002_000）。
 3. 记录的 `processStatus` 不是初始状态 `INIT(0)`（未处理）时，抛出 `API_ERROR_LOG_PROCESSED`（1_001_002_001），即已处理/已忽略的日志不允许再次更新。
-4. 校验通过后按 id 更新 `processStatus`（目标状态）、`processUserId`（当前登录用户 `getLoginUserId()`）、`processTime`（当前时间）。
+4. 标记处理采用条件更新（Mapper `updateByIdAndProcessStatus`：以 id + `processStatus=INIT(0)` 为更新条件），写入目标状态、`processUserId`（当前登录用户 `getLoginUserId()`）、`processTime`（当前时间）；更新行数为 0（并发场景下已被他人处理）时抛出 `API_ERROR_LOG_PROCESSED`，防止覆盖他人的处理结果。
 
 **错误码**:
 
@@ -122,6 +122,7 @@
 |-------|------|
 | 1_001_002_000 | API 错误日志不存在 |
 | 1_001_002_001 | API 错误日志已处理 |
+| 1_001_002_002 | API 错误日志的处理状态只能是已处理或已忽略 |
 
 ### 2.2 获得 API 错误日志
 

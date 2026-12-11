@@ -44,7 +44,7 @@ BaseDO
 ## 2. 核心 DO 实体
 
 > 通用说明：所有 DO 均有 `@KeySequence("{表名}_seq")` 注解，用于 Oracle/PostgreSQL/Kingbase/DB2/H2 等数据库的主键序列，MySQL 下不生效。
-> 索引说明：仓库 `sql/` 目录下的建表脚本**未包含 mp_ 开头的建表 DDL**（`sql/mysql/ruoyi-vue-pro.sql` 仅含 mp 相关字典数据），因此除代码中 `@TableId` 声明的主键外，其余唯一/普通索引无法从代码确认，下文仅标注主键与可从代码确证的约束，不做臆测。
+> 索引说明：仓库 `sql/` 目录下的建表脚本**未包含 mp_ 开头的建表 DDL**（`sql/mysql/ruoyi-vue-pro.sql` 仅含 mp 相关字典数据），因此除代码中 `@TableId` 声明的主键外，其余唯一/普通索引无法从代码确认，下文仅标注主键与可从代码确证的约束，不做臆测。模块自带一份单测 H2 建表脚本 `yudao-module-mp/src/test/resources/sql/create_tables.sql`，其中列按各 DO 字段推导、长度与可空性仅服务于单测，同样不含主键之外的索引，不代表真实库表结构。
 
 ### 2.1 账号聚合
 

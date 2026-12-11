@@ -29,7 +29,7 @@ public class MpMessageTemplateController {
     @Operation(summary = "给粉丝发送模版消息")
     @PreAuthorize("@ss.hasPermission('mp:message-template:send')")
     public CommonResult<Boolean> sendMessageTemplate(@Valid @RequestBody MpMessageTemplateSendReqVO sendReqVO) {
-        messageTemplateService.sendMessageTempalte(sendReqVO);
+        messageTemplateService.sendMessageTemplate(sendReqVO);
         return success(true);
     }
 }
@@ -53,10 +53,10 @@ public class MpMessageTemplateServiceImpl implements MpMessageTemplateService {
     private MpServiceFactory mpServiceFactory;
 
     @Override
-    public void sendMessageTempalte(MpMessageTemplateSendReqVO sendReqVO) {
+    public void sendMessageTemplate(MpMessageTemplateSendReqVO sendReqVO) {
         // 1. 获得关联信息
         MpUserDO user = mpUserService.getRequiredUser(sendReqVO.getUserId());
-        MpMessageTemplateDO template = validateMsgTemplateExists(sendReqVO.getId());
+        MpMessageTemplateDO template = validateMessageTemplateExists(sendReqVO.getId());
 
         // 2. 构建模板消息并发送
         WxMpTemplateMessage templateMessage = buildTemplateMessage(template, user, sendReqVO);
@@ -260,7 +260,7 @@ try {
 
 | 模式 | 应用位置 | 用途 |
 |-----|---------|------|
-| 转换器模式（Convert） | convert/* | MapStruct 转换器，VO / DO / 微信 SDK 对象之间转换 |
+| 转换器模式（Convert） | convert/* | MapStruct 转换器，仅保留微信 SDK 对象与 DO 之间的映射（如 MpMessageConvert、MpTagConvert.convert(WxUserTag, account)、MpUserConvert.convert(WxMpUser)）；VO↔DO 转换统一改用 BeanUtils.toBean |
 | 模板方法 | MpOpenController.handleMessage() | 统一的微信回调处理流程：签名校验 → 消息解析 → 路由处理 → 响应构建 |
 
 ### 设计原则补充
@@ -269,7 +269,7 @@ try {
 
 ### 数据模型补充
 
-README「数据模型」章节给出各表概要；此处补充字段概览与表间关系，完整字段定义以 [data-model.md](data-model.md) 为准。仓库 `sql/` 目录不含 mp 模块建表 DDL，除 `@TableId` 声明的主键外无法从代码确证索引，故本节不臆测索引名。
+README「数据模型」章节给出各表概要；此处补充字段概览与表间关系，完整字段定义以 [data-model.md](data-model.md) 为准。仓库 `sql/` 目录不含 mp 模块建表 DDL（模块单测资源 `yudao-module-mp/src/test/resources/sql/create_tables.sql` 有一份按 DO 推导的 H2 建表脚本，仅用于单测、不含主键外索引），除 `@TableId` 声明的主键外无法从代码确证索引，故本节不臆测索引名。
 
 #### mp_account 公众号账号表
 

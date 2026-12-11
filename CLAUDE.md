@@ -60,7 +60,7 @@
 | bpm | [docs/modules/bpm/](docs/modules/bpm/README.md) | 模型、流程定义、实例、任务、表单、HTTP 请求配置、读写分离服务架构 |
 | iot | [docs/modules/iot/](docs/modules/iot/README.md) | 设备、产品、物模型、规则、OTA、告警、设备影子、产品脚本调试、IoTDB 时序存储、Modbus 接入、OPC UA 双端接入 |
 | mp | [docs/modules/mp/](docs/modules/mp/README.md) | 账号、用户、消息、素材、菜单、自动回复 |
-| report | [docs/modules/report/](docs/modules/report/README.md) | GoView 项目、数据查询、积木报表、UReport2 中国式报表、AJ-Report 大屏/Excel 报表 |
+| report | [docs/modules/report/](docs/modules/report/README.md) | GoView 项目、数据查询、积木报表、UReport2 中国式报表、AJ-Report 大屏/数据报表（Excel/Word/PDF）/打印模板 |
 | im | [docs/modules/im/](docs/modules/im/README.md) | 单聊、群聊、消息收发、撤回、已读、RTC 通话、表情、频道 |
 | mes | [docs/modules/mes/](docs/modules/mes/README.md) | 主数据、排班、设备、工装、生产、质检、仓库 |
 | wms | [docs/modules/wms/](docs/modules/wms/README.md) | 仓库、物料、库存、入库、出库、调拨、盘点 |

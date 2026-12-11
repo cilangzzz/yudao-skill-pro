@@ -134,7 +134,7 @@
 | id | Long | 是 | @NotNull | 支付单编号 |
 | channelCode | String | 是 | @NotEmpty | 支付渠道编码，如 wx_pub |
 | channelExtras | Map\<String, String\> | 否 | - | 支付渠道的额外参数（如微信公众号需传 openid；钱包支付时由后端自动填充钱包编号） |
-| displayMode | String | 否 | - | 展示模式（PayDisplayModeEnum），不传则用渠道默认方式 |
+| displayMode | String | 否 | - | 展示模式（PayOrderDisplayModeEnum），不传则用渠道默认方式 |
 | returnUrl | String | 否 | @URL | 支付后的回跳地址 |
 
 **响应**: CommonResult<PayOrderSubmitRespVO>
@@ -142,14 +142,14 @@
 | 字段 | 类型 | 说明 |
 |-----|------|------|
 | status | Integer | 支付状态（PayOrderStatusEnum） |
-| displayMode | String | 展示模式（PayDisplayModeEnum） |
+| displayMode | String | 展示模式（PayOrderDisplayModeEnum） |
 | displayContent | String | 展示内容（如二维码链接、跳转 URL、表单 HTML 等） |
 
 **业务逻辑**:
 1. 渠道为钱包支付（wallet）时，获取或创建当前登录用户的钱包，并将钱包编号写入 channelExtras 后再提交。
 2. 校验订单可提交：订单存在（否则 PAY_ORDER_NOT_FOUND）、未支付成功、处于待支付、未超过失效时间。
 3. 校验订单实际未支付：遍历该订单的支付拓展单，若拓展单已支付、或调用渠道查询发现已支付（回调延迟/数据不一致），抛 PAY_ORDER_EXTENSION_IS_PAID。
-4. 校验支付应用与渠道有效（validPayApp / validPayChannel），并获取对应渠道 PayClient。
+4. 校验支付应用与渠道有效（validatePayApp / validatePayChannel），并获取对应渠道 PayClient。
 5. 生成支付单号 no（Redis 发号 + 订单号前缀），插入支付拓展单 PayOrderExtensionDO（WAITING 状态）。
 6. 构造统一支付请求 PayOrderUnifiedReqDTO（outTradeNo 使用拓展单号 no，回调地址 = 配置的 orderNotifyUrl + 渠道编号），调用渠道 unifiedOrder 发起支付。
 7. 若渠道直接返回支付结果（如付款码、免密支付）：立即走支付成功通知更新订单状态（并发回调冲突时 try-catch 忽略）；渠道返回错误码时抛 PAY_ORDER_SUBMIT_CHANNEL_ERROR 提示用户。

@@ -24,7 +24,7 @@
 
 **问题**: 群成员被移出后，LiveKit Webhook 兜底触发的群通话结束通知（RTC_CALL_END）偶尔仍把已移除成员算进接收者，最长持续约 1 小时。
 
-**原因**: `TenantRedisCacheManager#getCache` 在租户上下文正常时给缓存名拼后缀（`group_member_ids:{groupId}:{tenantId}`），但 `TenantContextHolder.isIgnore()` 为 true 时保持原名。Webhook 链路 `endSession → pushCallChatMessage → ImGroupMessageServiceImpl#sendGroupMessage → ImGroupMemberServiceImpl#getActiveGroupMemberUserIdsByGroupId`（`@Cacheable(GROUP_MEMBER_IDS)`）读写的是**无后缀**的 `group_member_ids:{groupId}`；而正常请求路径的 `@CacheEvict`（`addGroupMember` / `removeGroupMember` 等）只清**带后缀**的键。两套缓存互不感知，无后缀那份只能靠 `spring.cache.redis.time-to-live: 1h` 过期兜底。
+**原因**: `TenantRedisCacheManager#getCache` 在租户上下文正常时给缓存名拼后缀（`group_member_ids:{groupId}:{tenantId}`），但 `TenantContextHolder.isIgnore()` 为 true 时保持原名。Webhook 链路 `endSession → pushCallChatMessage → ImGroupMessageServiceImpl#sendGroupMessage → ImGroupMemberServiceImpl#getActiveGroupMemberUserIdsByGroupId`（`@Cacheable(GROUP_MEMBER_IDS)`）读写的是**无后缀**的 `group_member_ids:{groupId}`；而正常请求路径的 `@CacheEvict`（`addGroupMember` / `updateGroupMemberQuit` 等）只清**带后缀**的键。两套缓存互不感知，无后缀那份只能靠 `spring.cache.redis.time-to-live: 1h` 过期兜底。
 
 **解决**: 认识到这是已知边界，依赖 1h TTL 收敛即可，影响仅限通知受众多算（条件 UPDATE 保证状态机本身不受影响）。若要彻底消除，可在 Webhook 链路读成员时绕过 Spring Cache（直接走 `groupMemberMapper` 查询），或在 `invalidateSensitiveWordBsCaches` 同款的主动失效里补 `invalidateAll`。注意不要在正常请求路径里也读无后缀键，否则同一份数据两处缓存更难排查。
 
@@ -32,7 +32,7 @@
 
 **问题**: 部署多租户环境后，`ImRtcCallCleanupJob`（僵尸通话清理）和 `ImRtcParticipantTimeoutJob`（振铃超时）每次调度的耗时随租户数增长，容易被误判为「重复扫描」而去掉 `@TenantJob`，结果 Job 在没有租户上下文时直接失败（`getRequiredTenantId()` 抛异常）或查不到任何数据。
 
-**原因**: `TenantJobAspect#around` 会取全量租户列表并 `parallelStream` 逐租户执行（`TenantUtils.execute(tenantId, ...)`）。im 表虽只继承 `BaseDO`，但仍受租户插件过滤（见 1.1），每个租户的执行只会扫到本租户 `tenant_id` 的数据：`cleanupZombieCalls` 扫 `selectListByStatusInAndStartTimeBefore`，`timeoutInvitingParticipants` 扫 `selectListByStatusAndInviteTimeBefore`。因此开销是「租户数 × 单租户数据量」的累加，而不是同一批全局行被扫 N 遍；同一租户内多实例并发命中同一通话时，靠 `endSession` / `timeoutInvitingParticipant` 的条件 UPDATE（影响 0 行即跳过）保证不重复处理。
+**原因**: `TenantJobAspect#around` 会取全量租户列表并 `parallelStream` 逐租户执行（`TenantUtils.execute(tenantId, ...)`）。im 表虽只继承 `BaseDO`，但仍受租户插件过滤（见 1.1），每个租户的执行只会扫到本租户 `tenant_id` 的数据：`cleanupZombieCalls` 扫 `selectListByStatusesAndStartTimeBefore`，`timeoutInvitingParticipants` 扫 `selectListByStatusAndInviteTimeBefore`。因此开销是「租户数 × 单租户数据量」的累加，而不是同一批全局行被扫 N 遍；同一租户内多实例并发命中同一通话时，靠 `endSession` / `timeoutInvitingParticipant` 的条件 UPDATE（影响 0 行即跳过）保证不重复处理。
 
 **解决**: 保留 `@TenantJob`，不要改成单次全局执行（那样没有租户上下文，且会漏掉其它租户的数据）。耗时随租户增多属于预期；若单租户数据量大，调大 `cleanupZombieThresholdMinutes` / `inviteTimeoutMinutes`（`ImProperties.Rtc`，默认 5 / 1 分钟）降低扫描频率。
 
@@ -191,6 +191,6 @@ public void myWritePath(Long userId, Long friendUserId) { ... }
 
 **问题**: 增量拉取频道消息时，`receiver_user_ids` 为空数组的消息被漏掉（或比较行为异常）；或自己写 `eq`/`apply` 比较 LongListTypeHandler 字段时 SQL 报类型转换错误。
 
-**原因**: `ImChannelMessageMapper#selectListIncremental` 过滤「全员可见」消息时，空数组条件由 `.eq(receiverUserIds, Collections.emptyList())` 改为 `.apply("receiver_user_ids = {0,typeHandler=" + LongListTypeHandler.class.getName() + "}", Collections.emptyList())`——Wrapper 条件不会自动沿用字段定义上的 typeHandler，集合值必须显式指定转换器才能序列化成正确的存储格式（逗号分隔文本）。
+**原因**: `ImChannelMessageMapper#selectListByUserAndMinId` 过滤「全员可见」消息时，空数组条件由 `.eq(receiverUserIds, Collections.emptyList())` 改为 `.apply("receiver_user_ids = {0,typeHandler=" + LongListTypeHandler.class.getName() + "}", Collections.emptyList())`——Wrapper 条件不会自动沿用字段定义上的 typeHandler，集合值必须显式指定转换器才能序列化成正确的存储格式（逗号分隔文本）。
 
 **解决**: 在 Wrapper/apply 中比较 `LongListTypeHandler` 等 JSON/集合列时，一律用 `{0,typeHandler=全限定类名}` 显式指定转换器；普通实体字段条件则不受影响。

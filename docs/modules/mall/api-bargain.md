@@ -183,7 +183,7 @@
 | recordSuccessUserCount | Integer | 成功砍价的用户数量（统计） |
 | helpUserCount | Integer | 帮助砍价的用户数量（统计） |
 
-**业务逻辑**: 1. 按 name/status 分页查询砍价活动。 2. 结果为空时直接返回空分页。 3. 通过 ProductSpuApi.getSpuList 拼接商品名称与主图。 4. 通过 bargainRecordService.getBargainRecordUserCountMap 统计每个活动的总砍价用户数（不限状态）与成功砍价用户数（SUCCESS 状态）。 5. 通过 bargainHelpService.getBargainHelpUserCountMapByActivity 统计每个活动的助力用户数。 6. 经 BargainActivityConvert.convertPage 组装分页项返回。
+**业务逻辑**: 1. 按 name/status 分页查询砍价活动。 2. 结果为空时直接返回空分页。 3. 通过 ProductSpuApi.getSpuList 拼接商品名称与主图。 4. 通过 bargainRecordService.getBargainRecordUserCountMap 统计每个活动的总砍价用户数（不限状态）与成功砍价用户数（SUCCESS 状态）。 5. 通过 bargainHelpService.getBargainHelpUserCountMapByActivityIds 统计每个活动的助力用户数。 6. 经 BargainActivityConvert.convertPage 组装分页项返回。
 
 ---
 
@@ -216,7 +216,7 @@
 | activity | BargainActivityRespVO | 砍价活动信息（嵌套，结构同 1.5） |
 | （继承 BargainRecordBaseVO 字段） | - | activityId/userId/spuId/skuId/bargainFirstPrice/bargainPrice/status/orderId/endTime |
 
-**业务逻辑**: 1. 按 status/createTime 分页查询砍价记录。 2. 结果为空时直接返回空分页。 3. 通过 MemberUserApi.getUserMap 拼接用户昵称与头像。 4. 通过 bargainActivityService.getBargainActivityList 拼接砍价活动信息。 5. 通过 bargainHelpService.getBargainHelpUserCountMapByRecord 统计每条记录的帮砍次数。 6. 经 BargainRecordConvert.convertPage 组装分页项返回。
+**业务逻辑**: 1. 按 status/createTime 分页查询砍价记录。 2. 结果为空时直接返回空分页。 3. 通过 MemberUserApi.getUserMap 拼接用户昵称与头像。 4. 通过 bargainActivityService.getBargainActivityList 拼接砍价活动信息。 5. 通过 bargainHelpService.getBargainHelpUserCountMapByRecordIds 统计每条记录的帮砍次数。 6. 经 BargainRecordConvert.convertPage 组装分页项返回。
 
 ---
 

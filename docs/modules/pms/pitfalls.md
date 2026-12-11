@@ -24,7 +24,7 @@ public String execute(String param) { ... }
 
 **问题**: 匿名访问 `/pms/kb/document-share/get-by-token` 报错；或分享链接"突然失效"；或误以为该接口有租户/登录态校验。
 
-**原因**: `PmsKnowledgeDocumentShareController#getDocumentByToken` 同时标注 `@PermitAll` 和 `@TenantIgnore`：无登录用户、无租户上下文，SQL 不追加租户条件。`PmsKnowledgeDocumentShareServiceImpl#getDocumentByShareToken` 只校验分享记录处于 ENABLE 状态且文档为 NORMAL 状态，边界完全依赖 token 本身（`create_tables.sql` 中 `pms_knowledge_document_share.token` 有 UNIQUE 约束，token 为 `IdUtil.fastSimpleUUID()`）。另外 `openShare` 对已存在但被关闭的分享执行 `updateToReopen` 时会调用 `generateShareToken()` 生成**新**令牌，旧链接立即失效。
+**原因**: `PmsKnowledgeDocumentShareController#getDocumentByToken` 同时标注 `@PermitAll` 和 `@TenantIgnore`：无登录用户、无租户上下文，SQL 不追加租户条件。`PmsKnowledgeDocumentShareServiceImpl#getDocumentByShareToken` 只校验分享记录处于 ENABLE 状态且文档为 NORMAL 状态，边界完全依赖 token 本身（`create_tables.sql` 中 `pms_knowledge_document_share.token` 有 UNIQUE 约束，token 为 `IdUtil.fastSimpleUUID()`）。另外 `openShare` 对已存在但被关闭的分享执行 `updateReopenedById` 时会调用 `generateShareToken()` 生成**新**令牌，旧链接立即失效。
 
 **解决**: 新增匿名接口时必须成对加上 `@PermitAll` + `@TenantIgnore`（否则租户插件在无上下文时拼出无效条件），并像 `getDocumentByShareToken` 一样仅依赖唯一 token + 状态机做访问控制；FILE 类型文档走 `fileApi.presignGetUrl` 预签名，注意预签名有效期与分享开关状态不同步的问题。业务上需要告知用户：关闭后再次开启分享，旧分享链接全部作废。
 
@@ -46,13 +46,13 @@ public String execute(String param) { ... }
 
 **解决**: 部署前必须在 system 模块预置这两个站内信模板，否则指派/分享通知永远只有 warn 日志；对一致性要求更高的场景，可改为事务提交后发送（`TransactionSynchronization.afterCommit`）或 MQ 异步化。
 
-### 2.3 工作项编辑依赖 updateForEdit 强制置空字段，改用 updateById 会丢"清空"语义
+### 2.3 工作项编辑依赖 updateForSave 强制置空字段，改用 updateById 会丢"清空"语义
 
 **问题**: 新增可空字段后直接用 `updateById` 实现编辑，前端把字段清空后提交，数据库里旧值未被清掉。
 
-**原因**: MyBatis-Plus 的 `updateById` 默认跳过 null 字段。`PmsWorkItemMapper#updateForEdit` 因此用 `LambdaUpdateWrapper` 对 `description、assigneeUserId、iterationId、parentId、relatedRequirementId、defectType、startTime、endTime、estimatedHours、fileUrls、labelIds` 共 11 个字段逐一执行 `.set(字段 == null, 字段, null)` 显式置空。同类的保护还有 `PmsProjectServiceImpl#updateProject`：`BeanUtils.toBean(...).setType(null)` 后 `updateById`——利用 null 被跳过的特性保证项目类型不可修改。
+**原因**: MyBatis-Plus 的 `updateById` 默认跳过 null 字段。`PmsWorkItemMapper#updateForSave` 因此用 `LambdaUpdateWrapper` 对 `description、assigneeUserId、iterationId、parentId、relatedRequirementId、defectType、startTime、endTime、estimatedHours、fileUrls、labelIds` 共 11 个字段逐一执行 `.set(字段 == null, 字段, null)` 显式置空。同类的保护还有 `PmsProjectServiceImpl#updateProject`：`BeanUtils.toBean(...).setType(null)` 后 `updateById`——利用 null 被跳过的特性保证项目类型不可修改。
 
-**解决**: 编辑工作项的清空语义必须走 `updateForEdit`，新增可空字段时记得同步在该方法里补一行 `.set(...)`；反之，想"字段不可改"就可以模仿 `updateProject` 把 VO 字段置 null 后走 `updateById`。
+**解决**: 编辑工作项的清空语义必须走 `updateForSave`，新增可空字段时记得同步在该方法里补一行 `.set(...)`；反之，想"字段不可改"就可以模仿 `updateProject` 把 VO 字段置 null 后走 `updateById`。
 
 ## 3. 并发相关
 
@@ -63,7 +63,7 @@ public String execute(String param) { ... }
 **原因**: 三处并发防御都隐式依赖数据库唯一索引，而 `yudao-module-pms/src/test/resources/sql/create_tables.sql` 里除主键外只有 `pms_knowledge_document_share.token` 与 `pms_work_item_user_sort.uk_tenant_project_work_item_user_deleted` 两处 UNIQUE，`pms_work_item`、`pms_work_item_status` 均无业务唯一索引：
 1. `PmsWorkItemMapper#selectMaxSerialNumberByProjectId` / `#selectMaxSortByStatusId` 是"查 max 后在 Java 里 +1"的模式，`pms_work_item` 无 `(project_id, serial_number)` 唯一约束，并发下产生重复编号；
 2. `PmsWorkItemStatusServiceImpl#initMissingSystemWorkItemStatuses`（创建项目时调用）按 `systemCode` 补插默认状态并 `catch (DuplicateKeyException ignored)` 容忍并发重复初始化，但 `pms_work_item_status` 只有主键——唯一索引缺失时该 catch 是死代码，并发下会插入重复系统状态；
-3. `PmsWorkItemStatusServiceImpl#updateWorkItemStatusSort` 注释里的"按状态编号稳定加锁"实际只是 `Collections.sort(statusIds)` 后 `updateBatch`，用于降低死锁概率，并非真正加锁。
+3. `PmsWorkItemStatusServiceImpl#updateWorkItemStatusListSort` 注释里的"按状态编号稳定加锁"实际只是 `Collections.sort(statusIds)` 后 `updateBatch`，用于降低死锁概率，并非真正加锁。
 
 **解决**: 生产库为 `pms_work_item (project_id, serial_number)` 与 `pms_work_item_status (project_id, work_item_type, name)` 补唯一索引，让 `DuplicateKeyException` 兜底真正生效；对严格连续的编号需求改为事务内 `SELECT ... FOR UPDATE` 项目行再取 max。普通排序重复影响有限，现有查询已带 `orderByAsc(id)` 稳定次序兜底。
 
@@ -71,7 +71,7 @@ public String execute(String param) { ... }
 
 **问题**: 两个管理员同时编辑项目或知识库成员，后保存者覆盖前者的全部调整；成员刚被移除却又出现在列表里。
 
-**原因**: `PmsProjectMemberServiceImpl#updateProjectMemberList` 先 `deleteByProjectIdAndUserIds` 再 `insertBatch`；`PmsKnowledgeLibraryMemberServiceImpl#updateLibraryMemberList` 先 `deleteByLibraryIdAndLevels(ADMIN, MEMBER)` 再 `insertBatch`，且重建后还要级联清理内容协作权限（`contentPermissionService.deleteContentPermissionMembersByLibraryId`）。全程在一个事务内但无版本号/行锁，读到的 oldMembers 快照在并发下过期。另有隐含规则：项目成员请求中包含创建人会抛 `PROJECT_MEMBER_CREATOR_CANNOT_REMOVE`，伪造 OWNER/CREATOR 级别分别抛 `PROJECT_MEMBER_OWNER_LEVEL_CANNOT_ASSIGN` / `KNOWLEDGE_LIBRARY_MEMBERS_INVALID`。
+**原因**: `PmsProjectMemberServiceImpl#updateProjectMemberList` 先 `deleteListByProjectIdAndUserIds` 再 `insertBatch`；`PmsKnowledgeLibraryMemberServiceImpl#updateLibraryMemberList` 先 `deleteListByLibraryIdAndLevels(ADMIN, MEMBER)` 再 `insertBatch`，且重建后还要级联清理内容协作权限（`contentPermissionService.deleteContentPermissionMembersByLibraryId`）。全程在一个事务内但无版本号/行锁，读到的 oldMembers 快照在并发下过期。另有隐含规则：项目成员请求中包含创建人会抛 `PROJECT_MEMBER_CREATOR_CANNOT_REMOVE`，伪造 OWNER/CREATOR 级别分别抛 `PROJECT_MEMBER_OWNER_LEVEL_CANNOT_ASSIGN` / `KNOWLEDGE_LIBRARY_MEMBERS_INVALID`。
 
 **解决**: 成员管理入口做前端互斥或后端按 `updateTime` 乐观校验；理解"创建人不在请求中、级别不可指定"的约定，避免前端把创建人带回请求导致保存失败。
 
@@ -79,7 +79,7 @@ public String execute(String param) { ... }
 
 **问题**: 并发拖拽待规划区（Backlog）排序时，个人排序表出现同一工作项的重复记录或排序丢失；或项目被回收/删除的同一瞬间仍能写入个人排序；或与项目删除并发时出现死锁。
 
-**原因**: `PmsWorkItemUserSortServiceImpl#updateWorkItemUserSort` 先调用 `PmsProjectService#getProjectForUpdate`（底层用 `BaseMapperX#selectOneForUpdate`，即 `SELECT ... FOR UPDATE`，PmsProjectMapper 继承）锁定项目行，再删除并重建该用户的个人排序记录——用项目行作为同一项目个人排序更新的串行化锁，同时锁内复核项目存在且处于 ACTIVE（项目不存在抛 `PROJECT_NOT_EXISTS`，非 ACTIVE 抛 `PROJECT_STATUS_INVALID`）。`PmsProjectServiceImpl#deleteProject` 也改为先 `getProjectForUpdate` 锁定项目行再校验回收站状态，二者保持"先项目行、后业务表"的加锁顺序，避免交叉加锁死锁。注意锁粒度是整个项目而非单个用户，同一项目下不同成员的个人排序也会串行；锁保持到事务结束。
+**原因**: `PmsWorkItemUserSortServiceImpl#updateWorkItemUserSortList` 先调用 `PmsProjectService#getProjectForUpdate`（底层用 `BaseMapperX#selectOneForUpdate`，即 `SELECT ... FOR UPDATE`，PmsProjectMapper 继承）锁定项目行，再删除并重建该用户的个人排序记录——用项目行作为同一项目个人排序更新的串行化锁，同时锁内复核项目存在且处于 ACTIVE（项目不存在抛 `PROJECT_NOT_EXISTS`，非 ACTIVE 抛 `PROJECT_STATUS_INVALID`）。`PmsProjectServiceImpl#deleteProject` 也改为先 `getProjectForUpdate` 锁定项目行再校验回收站状态，二者保持"先项目行、后业务表"的加锁顺序，避免交叉加锁死锁。注意锁粒度是整个项目而非单个用户，同一项目下不同成员的个人排序也会串行；锁保持到事务结束。
 
 **解决**: 不要在持有该锁的事务里做通知、文件、RPC 等耗时操作（当前实现只有 delete + insert，符合预期）；新增按项目串行化的写操作时复用 `getProjectForUpdate`，并保持先项目行再加业务行的一致顺序。另外注意 Backlog 个人排序存于 `pms_work_item_user_sort`（按用户隔离），迭代内排序写的是 `pms_work_item.sort`（项目成员共享），不要混淆。
 
@@ -107,15 +107,15 @@ public String execute(String param) { ... }
 
 **问题**: 对已归档/已回收的工作项或项目执行更新、拖拽状态、删除时报 `WORK_ITEM_LIFECYCLE_STATUS_INVALID` / `PROJECT_STATUS_INVALID`；或新增写操作漏校验生命周期，改动"看不见的数据"。
 
-**原因**: 工作项生命周期 `ACTIVE → ARCHIVED / RECYCLED`：`PmsWorkItemServiceImpl` 中除查询外所有写方法都先 `validateActiveWorkItem` + `validateActiveProject`；`archiveWorkItem` 写 `archiveTime`、清 `recycleTime`，`recycleWorkItem` 保留 `archiveTime`、写 `recycleTime`，`restoreWorkItem` 两者清空，`deleteWorkItem` 仅允许 RECYCLED（`WORK_ITEM_DELETE_STATUS_INVALID`）且先解除子项与关联需求引用（`updateParentIdToNullByParentId` / `updateRelatedRequirementIdToNullByRelatedRequirementId`）再删关联数据。项目侧 `archiveProject/recycleProject` 用带 `WHERE status = ACTIVE` 条件的 `updateStatusAndArchiveTimeById/updateStatusAndRecycleTimeById` 做 CAS，`updateCount == 0` 即抛 `PROJECT_STATUS_INVALID`，并发下不会双重归档；`deleteProject` 仅回收站状态且要求 Owner 权限。迭代状态机为 `PLANNED → ACTIVE → COMPLETED`（`PmsIterationServiceImpl#startIteration/completeIteration` 单向，不可重启）。
+**原因**: 工作项生命周期 `ACTIVE → ARCHIVED / RECYCLED`：`PmsWorkItemServiceImpl` 中除查询外所有写方法都先 `validateActiveWorkItem` + `validateActiveProject`；`archiveWorkItem` 写 `archiveTime`、清 `recycleTime`，`recycleWorkItem` 保留 `archiveTime`、写 `recycleTime`，`restoreWorkItem` 两者清空，`deleteWorkItem` 仅允许 RECYCLED（`WORK_ITEM_DELETE_STATUS_INVALID`）且先解除子项与关联需求引用（`updateListParentIdToNullByParentId` / `updateListRelatedRequirementIdToNullByRelatedRequirementId`）再删关联数据。项目侧 `archiveProject/recycleProject` 用带 `WHERE status = ACTIVE` 条件的 `updateStatusAndArchiveTimeById/updateStatusAndRecycleTimeById` 做 CAS，`updateCount == 0` 即抛 `PROJECT_STATUS_INVALID`，并发下不会双重归档；`deleteProject` 仅回收站状态且要求 Owner 权限。迭代状态机为 `PLANNED → ACTIVE → COMPLETED`（`PmsIterationServiceImpl#startIteration/completeIteration` 单向，不可重启）。
 
-**解决**: 新增工作项/项目写操作时复用 `getWritableWorkItem` 或成对调用 `validateActiveWorkItem` + `validateActiveProject`；状态迁移用条件 UPDATE + 受影响行数判断，不要先查后改。看板状态删除同样有状态机约束：默认状态受 `WORK_ITEM_STATUS_DEFAULT_CANNOT_DELETE` 保护，列内仍有工作项时必须提供同项目同类型的目标状态（否则 `WORK_ITEM_STATUS_TRANSFER_INVALID`），迁移由 `transferWorkItemStatus` 一条 UPDATE 完成。
+**解决**: 新增工作项/项目写操作时复用 `getWritableWorkItem` 或成对调用 `validateActiveWorkItem` + `validateActiveProject`；状态迁移用条件 UPDATE + 受影响行数判断，不要先查后改。看板状态删除同样有状态机约束：默认状态受 `WORK_ITEM_STATUS_DEFAULT_CANNOT_DELETE` 保护，列内仍有工作项时必须提供同项目同类型的目标状态（否则 `WORK_ITEM_STATUS_TRANSFER_INVALID`），迁移由 `updateListStatusIdAndStatusByStatusId` 一条 UPDATE 完成。
 
 ### 5.2 回收站恢复：独立删除的子树受保护，父级已失效时重挂根目录
 
 **问题**: 恢复整个知识库/文件夹后，部分内容"没有回来"；或恢复出来的文档/文件夹不在原来的位置；或彻底删除库后独立删除过的内容也没了。
 
-**原因**: `PmsKnowledgeRecycleServiceImpl` 的设计是"只记录显式删除的根对象"（`recycleLibrary/recycleFolder/recycleDocument` 各自只 insert 一条记录，级联内容置 RECYCLED 状态）。恢复时 `restoreLibrary/restoreFolder/restoreDocument` 通过 `excludeProtectedFolders/excludeProtectedDocuments` 把仍被其他回收站记录保护的子树从恢复集合中剔除——所以"整库恢复"不会捎带恢复之前单独删除的子树，后者仍留在回收站等各自恢复。恢复根对象的父文件夹/父文档若不存在或仍处于 RECYCLED，则被重挂到 `PARENT_ID_ROOT` / `FOLDER_ID_ROOT`（目录结构与删除前不同）。`permanentDeleteLibrary` 则物理删除库内全部内容（包括独立删除子树），并连带清理收藏、点赞、浏览、分享、评论、内容权限、成员与分组关系。层级解析 `getFolderDescendantIds/getDocumentDescendantIds` 用已访问集合 + `Short.MAX_VALUE` 深度上限防环。
+**原因**: `PmsKnowledgeRecycleServiceImpl` 的设计是"只记录显式删除的根对象"（`recycleLibrary/recycleFolder/recycleDocument` 各自只 insert 一条记录，级联内容置 RECYCLED 状态）。恢复时 `restoreLibrary/restoreFolder/restoreDocument` 通过 `excludeProtectedFolders/excludeProtectedDocuments` 把仍被其他回收站记录保护的子树从恢复集合中剔除——所以"整库恢复"不会捎带恢复之前单独删除的子树，后者仍留在回收站等各自恢复。恢复根对象的父文件夹/父文档若不存在或仍处于 RECYCLED，则被重挂到 `PARENT_ID_ROOT` / `FOLDER_ID_ROOT`（目录结构与删除前不同）。`deleteLibraryPermanently` 则物理删除库内全部内容（包括独立删除子树），并连带清理收藏、点赞、浏览、分享、评论、内容权限、成员与分组关系。层级解析 `getFolderDescendantIds/getDocumentDescendantIds` 用已访问集合 + `Short.MAX_VALUE` 深度上限防环。
 
 **解决**: 恢复操作按"谁的回收站记录谁负责"理解；需要完整还原时，先恢复库，再逐条恢复库内剩余回收站记录。彻底删除库前确认其中不存在还想保留的独立删除内容（先恢复再删，或接受全部丢失）。
 

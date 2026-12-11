@@ -6,7 +6,7 @@
 
 - **模块路径**: yudao-module-system
 - **业务定位**: 整个平台的核心基础设施模块，负责用户管理、角色权限、部门组织、租户多租、字典配置、消息通知、OAuth2/社交登录等系统级管理功能，为其他所有业务模块提供统一的用户认证、权限校验、租户隔离能力
-- **技术栈**: Spring Boot 2.7.x / MyBatis-Plus 3.5.x / Spring Security / MapStruct / Redis Cache / Knife4j
+- **技术栈**: Spring Boot 2.7.x / MyBatis-Plus 3.5.x / Spring Security / Redis Cache / Knife4j
 
 ## 设计原则
 
@@ -148,9 +148,9 @@
 | /system/tenant/delete-list | DELETE | 批量删除租户 | system:tenant:delete |
 | /system/tenant/get | GET | 获取租户详情 | system:tenant:query |
 | /system/tenant/page | GET | 获取租户分页 | system:tenant:query |
-| /system/tenant/simple-list | GET | 获取租户精简列表 | 已认证 |
-| /system/tenant/get-id-by-name | GET | 根据名称获取租户编号 | 已认证 |
-| /system/tenant/get-by-website | GET | 根据域名获取租户 | 已认证 |
+| /system/tenant/simple-list | GET | 获取租户精简列表 | @PermitAll |
+| /system/tenant/get-id-by-name | GET | 根据名称获取租户编号 | @PermitAll |
+| /system/tenant/get-by-website | GET | 根据域名获取租户 | @PermitAll |
 | /system/tenant/export-excel | GET | 导出租户 Excel | system:tenant:export |
 | /system/tenant-package/create | POST | 创建租户套餐 | system:tenant-package:create |
 | /system/tenant-package/update | PUT | 更新租户套餐 | system:tenant-package:update |
@@ -262,8 +262,8 @@
 | /system/login-log/export-excel | GET | 导出登录日志 Excel | system:login-log:export |
 | /system/operate-log/get、/page | GET | 操作日志详情、分页 | system:operate-log:query |
 | /system/operate-log/export-excel | GET | 导出操作日志 Excel | system:operate-log:export |
-| /system/area/tree | GET | 获取地区树 | @PermitAll |
-| /system/area/get-by-ip | GET | 根据 IP 获取地区 | @PermitAll |
+| /system/area/tree | GET | 获取地区树 | 已认证 |
+| /system/area/get-by-ip | GET | 根据 IP 获取地区 | 已认证 |
 
 ### 用户 App 端接口（controller.app 包，前缀 /app-api）
 
@@ -285,14 +285,14 @@
 | system_dept | 部门表 | TenantBaseDO | name, parent_id, leader_user_id, status |
 | system_post | 岗位表 | BaseDO | name, code, sort, status |
 | system_tenant | 租户表 | BaseDO (@TenantIgnore) | name, package_id, expire_time, account_count |
-| system_tenant_package | 租户套餐表 | BaseDO | name, menu_ids, status |
+| system_tenant_package | 租户套餐表 | BaseDO (@TenantIgnore) | name, menu_ids, status |
 | system_dict_type | 字典类型表 | BaseDO (@TenantIgnore) | name, type, status |
 | system_dict_data | 字典数据表 | BaseDO (@TenantIgnore) | label, value, dict_type |
-| system_sms_channel | 短信渠道表 | BaseDO | signature, code, api_key |
-| system_sms_template | 短信模板表 | BaseDO | name, code, content, channel_id |
-| system_sms_log | 短信日志表 | BaseDO | mobile, template_code, send_status |
-| system_mail_account | 邮箱账号表 | BaseDO | mail, host, port, timeout |
-| system_mail_template | 邮件模板表 | BaseDO | name, code, title, content |
+| system_sms_channel | 短信渠道表 | BaseDO (@TenantIgnore) | signature, code, api_key |
+| system_sms_template | 短信模板表 | BaseDO (@TenantIgnore) | name, code, content, channel_id |
+| system_sms_log | 短信日志表 | BaseDO (@TenantIgnore) | mobile, template_code, send_status |
+| system_mail_account | 邮箱账号表 | BaseDO (@TenantIgnore) | mail, host, port, timeout |
+| system_mail_template | 邮件模板表 | BaseDO (@TenantIgnore) | name, code, title, content |
 | system_oauth2_client | OAuth2客户端表 | BaseDO (@TenantIgnore) | client_id, secret, authorized_grant_types, redirect_uris |
 | system_oauth2_access_token | OAuth2访问令牌表 | TenantBaseDO | access_token, refresh_token, user_id, client_id, expires_time |
 | system_oauth2_refresh_token | OAuth2刷新令牌表 | TenantBaseDO | refresh_token, user_id, client_id, expires_time |
@@ -307,7 +307,7 @@
 | 工厂模式 | SmsClientFactory, MailClientFactory | 根据渠道类型创建对应的客户端实例 |
 | 代理模式 | PermissionServiceImpl.getSelf() | 解决Spring AOP缓存注解生效问题 |
 | DTO模式 | api/dto/* | 跨模块数据传输对象，隔离内部实体 |
-| 转换器模式 | convert/* | DO与VO之间的对象转换，使用MapStruct |
+| VO 拼装 | Controller 内 buildXxx 私有方法 | DO与VO之间的对象转换，用 BeanUtils 手动转换（原 MapStruct convert 包已全部删除，2026-12 起模块不再使用 MapStruct） |
 
 ## 依赖关系
 

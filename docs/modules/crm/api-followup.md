@@ -35,8 +35,8 @@
 1. 通过 @CrmPermission 注解按请求中的 bizType/bizId 校验当前用户对该业务数据拥有 WRITE 权限。
 2. 将请求 VO 转换为 CrmFollowUpRecordDO 并插入跟进记录表。
 3. 按 bizType 联动更新对应业务对象的跟进信息（最近跟进内容 content 与下次联系时间 nextTime）：客户走 customerService.updateCustomerFollowUp、商机走 businessService.updateBusinessFollowUp、线索走 clueService.updateClueFollowUp、联系人走 contactService.updateContactFollowUp、合同走 contractService.updateContractFollowUp。
-4. 若 contactIds 非空，批量更新这些联系人的下次联系时间（updateContactContactNextTime）。
-5. 若 businessIds 非空，批量更新这些商机的下次联系时间（updateBusinessContactNextTime）。
+4. 若 contactIds 非空，批量更新这些联系人的下次联系时间（updateContactListContactNextTime）。
+5. 若 businessIds 非空，批量更新这些商机的下次联系时间（updateBusinessListContactNextTime）。
 6. 返回新记录的编号。
 
 **错误码**:

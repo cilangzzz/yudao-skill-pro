@@ -156,4 +156,4 @@
 
 - **Banner 位置枚举 (BannerPositionEnum)**: 1 首页、2 秒杀活动页、3 砍价活动页、4 限时折扣页、5 满减送页。
 - **错误码段**: Banner 相关错误码使用 1_013_002_000 段（promotion 模块 ErrorCodeConstants），目前仅 BANNER_NOT_EXISTS（1_013_002_000 "Banner 不存在"），由 update/delete 等操作的 validateBannerExists 校验触发。
-- Service 还提供 addBannerBrowseCount（增加 Banner 点击次数）与 getBannerListByPosition（按位置查询启用 Banner 列表），两者由 App 端接口调用，不在本 admin 控制器端点范围内。
+- Service 还提供 updateBannerBrowseCountIncr（增加 Banner 点击次数）与 getBannerListByPosition（按位置查询启用 Banner 列表），两者由 App 端接口调用，不在本 admin 控制器端点范围内。

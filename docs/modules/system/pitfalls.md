@@ -88,3 +88,9 @@
 - 撤权只在 `updateById` 实际生效（updated > 0）或 `deleteById` 实际删除时触发；批量删除按实际删除成功的编号撤权。
 - **外部集成影响**：依赖「禁用后旧刷新令牌仍可换新令牌」的集成会失效。
 - **存量库升级**：`system_mail_account` 必须补 `timeout` 列（`int NOT NULL DEFAULT 0`，SMTP 读取超时毫秒），否则邮箱账号增改查与邮件发送失败；`MailAccountSaveReqVO.timeout` 为必填（0~65535），旧前端需同步传值。
+
+## 11. 枚举参数校验收紧（@InEnum，2026-12 对齐规范）
+
+- 全模块约 46 个 PageReqVO/SaveReqVO/ListReqVO 的枚举字段（status、type、sex、userType、socialType、grantType 等，如 `DeptListReqVO.status`、`TenantPageReqVO.status`、`SmsTemplatePageReqVO.type`）新增 `@InEnum` 校验（对应枚举类实现 `ArrayValuable`）。
+- **行为变化**：传非法枚举值原先被静默放过——列表查询会退化为查全量、写入按 null/原值处理；现在统一返回 400 参数错误（「xx必须是 {value}」）。
+- **升级注意**：前端筛选下拉、第三方集成若曾依赖传 0/-1 等非法值表示「不过滤」，升级后必须改为不传该字段；枚举合法值见各 VO 字段对应枚举（CommonStatusEnum、SexEnum、SmsTemplateTypeEnum 等），本轮无任何枚举值增删。

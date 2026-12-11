@@ -14,7 +14,7 @@
 |------|------|
 | 主数据一体化共享 | `md` 域为全模块提供物料、BOM、客户、供应商、计量单位、车间/工作站等基础数据，其他域 Service/Controller 直接注入 md 域 Service 批量拼接 VO（如工单列表回填产品/客户/供应商/单位名称） |
 | 单据"主表-行-明细"三段式 | wm 出入库单据统一采用 主表（单据头）+ Line（单据行）+ Detail（库存明细，锁定来源库存）三层 DO 结构 |
-| 库存事务流水驱动 | 所有库存数量变动统一经 `MesWmMaterialStockService#updateMaterialStockQuantity` 更新台账，并写入 `mes_wm_transaction` 事务流水（type/bizType/bizId），保证任意库存变动可追溯 |
+| 库存事务流水驱动 | 所有库存数量变动统一经 `MesWmMaterialStockService#updateMaterialStockQuantityIncr` 更新台账，并写入 `mes_wm_transaction` 事务流水（type/bizType/bizId），保证任意库存变动可追溯 |
 | 状态与业务类型中央注册 | `MesOrderStatusConstants`（单据状态）与 `MesBizTypeConstants`（业务类型编号分段）集中管理，各域枚举引用常量，避免硬编码与编号冲突 |
 | 编码生成策略化 | `md/autocode` 按分段类型（固定字符/日期/输入字符/流水号）以策略模式生成业务编码，Redis（`MesMdAutoCodeRedisDAO`）保证流水号并发安全 |
 | 权限按"域-功能:操作"命名 | 统一 `@PreAuthorize("@ss.hasPermission('mes:{域-功能}:{操作}')")`；`simple-list`、`get-import-template` 等下拉/模板端点仅要求登录，不设单独权限 |
@@ -444,7 +444,7 @@
 
 | 模式 | 应用位置 | 用途 |
 |------|----------|------|
-| 策略模式 | `service/md/autocode/strategy/`（`MesMdAutoCodePartStrategy` 接口 + `MesMdAutoCodeContext` 上下文 + 4 个实现：`FixedCharPart`/`DatePart`/`InputCharPart`/`SerialNumberPart`） | 编码规则按分段类型路由到对应策略生成分段内容，新增分段类型只需扩展实现类 |
+| 策略模式 | `service/md/autocode/strategy/`（`MesMdAutoCodePartStrategy` 接口 + `MesMdAutoCodeContext` 上下文 + 4 个实现：`MesMdAutoCodeFixedCharPartStrategy`/`MesMdAutoCodeDatePartStrategy`/`MesMdAutoCodeInputCharPartStrategy`/`MesMdAutoCodeSerialNumberPartStrategy`） | 编码规则按分段类型路由到对应策略生成分段内容，新增分段类型只需扩展实现类 |
 | DAO（Redis 数据访问对象） | `dal/redis/md/autocode/MesMdAutoCodeRedisDAO` | 编码流水号在 Redis 中的自增与缓存，隔离并发场景下的持久层访问 |
 
 ## 依赖关系

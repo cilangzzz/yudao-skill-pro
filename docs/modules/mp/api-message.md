@@ -146,7 +146,7 @@
 - **权限**: mp:auto-reply:create
 - **说明**: 新建关注时回复 / 收到消息回复 / 关键词回复规则。
 
-**请求参数 (MpAutoReplyCreateReqVO)**: 继承 MpAutoReplyBaseVO
+**请求参数 (MpAutoReplyCreateReqVO)**: 字段独立声明（本轮重构已删除 MpAutoReplyBaseVO，无继承层）
 
 | 字段 | 类型 | 必填 | 校验规则 | 说明 |
 |-----|------|------|---------|------|
@@ -186,13 +186,13 @@
 - **权限**: mp:auto-reply:update
 - **说明**: 修改自动回复规则（不可修改所属账号）。
 
-**请求参数 (MpAutoReplyUpdateReqVO)**: 继承 MpAutoReplyBaseVO（字段同 2.3，accountId 替换为下述 id）
+**请求参数 (MpAutoReplyUpdateReqVO)**: 刻意不继承 MpAutoReplyCreateReqVO（创建必填的 accountId 不属于更新请求，源码注释明确三组字段两处需同步维护）；回复类型、请求消息、响应消息三组字段及校验与 2.3 相同，accountId 替换为下述 id
 
 | 字段 | 类型 | 必填 | 校验规则 | 说明 |
 |-----|------|------|---------|------|
 | id | Long | 是 | @NotNull | 主键 |
 
-（其余继承字段及校验同 2.3 请求参数表）
+（其余字段及校验同 2.3 请求参数表）
 
 **响应**: CommonResult&lt;Boolean&gt;（true）
 
@@ -301,7 +301,7 @@
 
 **响应**: CommonResult&lt;Boolean&gt;（true）
 
-**业务逻辑**: 1. mpUserService.getRequiredUser 校验粉丝存在。2. validateMsgTemplateExists 校验模板存在。3. buildTemplateMessage 构造 WxMpTemplateMessage：templateId + 粉丝 openid，可选设置跳转链接 url、解析 miniprogram JSON 为小程序跳转、将 data 转为 WxMpTemplateData 列表。4. 通过 MpServiceFactory 取得模板所属 appId 的 WxMpService 发送模板消息，微信返回错误时抛 MESSAGE_TEMPLATE_SEND_FAIL。5. 不记录 MpMessageDO，因为微信会主动推送模板消息送达事件。
+**业务逻辑**: 1. mpUserService.getRequiredUser 校验粉丝存在。2. validateMessageTemplateExists 校验模板存在。3. buildTemplateMessage 构造 WxMpTemplateMessage：templateId + 粉丝 openid，可选设置跳转链接 url、解析 miniprogram JSON 为小程序跳转、将 data 转为 WxMpTemplateData 列表。4. 通过 MpServiceFactory 取得模板所属 appId 的 WxMpService 发送模板消息，微信返回错误时抛 MESSAGE_TEMPLATE_SEND_FAIL。5. 不记录 MpMessageDO，因为微信会主动推送模板消息送达事件。
 
 **错误码**: 
 
@@ -319,7 +319,7 @@
 
 **响应**: CommonResult&lt;Boolean&gt;（true）
 
-**业务逻辑**: 1. validateMsgTemplateExists 校验模板存在。2. 通过 MpServiceFactory 取得对应 appId 的 WxMpService 调用 delPrivateTemplate 删除微信平台模板，微信返回错误时抛 MESSAGE_TEMPLATE_DELETE_FAIL。3. deleteById 删除本地数据库记录。
+**业务逻辑**: 1. validateMessageTemplateExists 校验模板存在。2. 通过 MpServiceFactory 取得对应 appId 的 WxMpService 调用 delPrivateTemplate 删除微信平台模板，微信返回错误时抛 MESSAGE_TEMPLATE_DELETE_FAIL。3. deleteById 删除本地数据库记录。
 
 **错误码**: 
 

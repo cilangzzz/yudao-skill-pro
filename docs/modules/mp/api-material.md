@@ -176,7 +176,7 @@
 **业务逻辑**:
 1. 按 accountId 精确匹配查询素材分页。
 2. permanent、type 条件存在时才参与过滤（eqIfPresent）。
-3. 按编号倒序（id DESC）返回分页结果，DO 经 MpMaterialConvert 转换为 RespVO。
+3. 按编号倒序（id DESC）返回分页结果，DO 经 BeanUtils.toBean 转换为 RespVO。
 
 ## 附注
 

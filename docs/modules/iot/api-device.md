@@ -300,7 +300,7 @@
 3. 通过 ExcelUtils 写出 Excel 响应。
 
 ### 1.13 获得设备数量
-- **路径**: GET /iot/device/count
+- **路径**: GET /iot/device/count（别名 /iot/device/get-count，两者等价）
 - **权限**: iot:device:query
 - **说明**: 统计指定产品下的设备数量。
 

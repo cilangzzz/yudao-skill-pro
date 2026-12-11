@@ -456,7 +456,7 @@ cn.iocoder.yudao.framework.tenant.core.db.TenantBaseDO           （抽象基类
 | count | BigDecimal | count | 库存数量 |
 
 **继承**: BaseDO
-**索引**: **逻辑唯一** `(product_id, warehouse_id)`——`ErpStockMapper.selectByProductIdAndWarehouseId` 使用 `selectOne` 按"产品 + 仓库"定位唯一库存行；数量变更走 `updateCountIncrement` 原子增减（SQL 层 `count = count + ?`），并发下不会丢更新。
+**索引**: **逻辑唯一** `(product_id, warehouse_id)`——`ErpStockMapper.selectByProductIdAndWarehouseId` 使用 `selectOne` 按"产品 + 仓库"定位唯一库存行；数量变更走 `updateCountIncr` 原子增减（SQL 层 `count = count + ?`），并发下不会丢更新。
 
 #### ErpStockRecordDO (erp_stock_record)
 
@@ -515,7 +515,7 @@ cn.iocoder.yudao.framework.tenant.core.db.TenantBaseDO           （抽象基类
 |-----|------|---------|------|
 | id | Long | id | 出库编号 |
 | no | String | no | 出库单号 |
-| customerId | Long | customer_id | 客户编号（代码标注 TODO 芋艿：待关联，目前仅存值不校验） |
+| customerId | Long | customer_id | 客户编号（仅存值；创建/更新时无条件调用 `customerService.validateCustomer`，null 同样抛 CUSTOMER_NOT_EXISTS，见 pitfalls 8.2） |
 | outTime | LocalDateTime | out_time | 出库时间 |
 | totalCount | BigDecimal | total_count | 合计数量 |
 | totalPrice | BigDecimal | total_price | 合计金额，单位：元 |

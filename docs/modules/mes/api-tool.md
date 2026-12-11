@@ -76,7 +76,7 @@
 
 ### 1.3 删除工具
 
-- **路径**: DELETE /mes/tm/tool/delete?id={id}
+- **路径**: DELETE /mes/tm/tool/delete
 - **权限**: mes:tm-tool:delete
 - **说明**: 删除工具，已被批次引用时禁止删除。
 
@@ -98,7 +98,7 @@
 
 ### 1.4 获得工具详情
 
-- **路径**: GET /mes/tm/tool/get?id={id}
+- **路径**: GET /mes/tm/tool/get
 - **权限**: mes:tm-tool:query
 - **说明**: 查询单个工具详情，并拼接工具类型名称。
 
@@ -251,7 +251,7 @@
 
 ### 2.3 删除工具类型
 
-- **路径**: DELETE /mes/tm/tool-type/delete?id={id}
+- **路径**: DELETE /mes/tm/tool-type/delete
 - **权限**: mes:tm-tool-type:delete
 - **说明**: 删除工具类型，被工具或工作站工装资源引用时禁止删除。
 
@@ -275,7 +275,7 @@
 
 ### 2.4 获得工具类型详情
 
-- **路径**: GET /mes/tm/tool-type/get?id={id}
+- **路径**: GET /mes/tm/tool-type/get
 - **权限**: mes:tm-tool-type:query
 - **说明**: 查询单个工具类型详情。
 

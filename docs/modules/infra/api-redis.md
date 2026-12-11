@@ -35,6 +35,6 @@ CommandStat（Redis 命令统计结果，RedisMonitorRespVO 内嵌类）：
 2. 通过 `RedisServerCommands::info` 执行 Redis INFO 指令，获得服务器全量统计信息（Properties）。
 3. 通过 `RedisServerCommands::dbSize` 获得当前 Redis 中的 key 总数量。
 4. 通过 `connection.serverCommands().info("commandstats")` 获得各命令调用统计的原始信息（Properties）。
-5. 调用 RedisConvert#build 拼装结果：初始化 RedisMonitorRespVO，写入 info 与 dbSize。
+5. 在 Controller 内拼装结果：初始化 RedisMonitorRespVO，写入 info 与 dbSize。
 6. 遍历 commandStats 的每一项：key 去除 `cmdstat_` 前缀得到命令名 command；从 value 中解析 `calls=` 与 `,` 之间的数值得到调用次数 calls；解析 `usec=` 与 `,` 之间的数值得到 CPU 消耗 usec。
 7. 将全部 CommandStat 组装进响应 VO 并返回。

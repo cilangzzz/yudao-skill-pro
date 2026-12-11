@@ -127,7 +127,7 @@
    - **OCR**：只校验配置（工厂校验平台支持与密钥、模型标识格式），不发起识别调用，提示「文字识别配置校验通过（未发起识别调用）」；
    - 不抛异常：失败时 `success=false`，`message` 为**脱敏后的根因**（取最内层异常消息、解析 `${ENV}` 后的密钥参与脱敏、限长 300 字符），`elapsedMs` 为耗时。
 4. **simple-list**：只返回开启状态且**供应商也开启**的模型（`filterEnabledProvider`），供应商已禁用的模型不出现在可选列表；返回精简字段含 `inputModalities` 与 `reasoningConfig`，不含密钥等敏感信息。
-5. **运行时客户端出口**（非端点，供上游域调用）：`getChatModel`（含思考档位 options、sessionId）、`getImageModel` / `getMidjourneyApi` / `getArkService`（绘图，校验模型与供应商平台一致 `1_040_005_003`）、`getRerankModel`（校验类型为重排 `1_040_001_003`）、`getOcrModel`（平台不一致抛 `1_040_014_001`）、`getOrCreateVectorStore`（校验类型为嵌入 `1_040_001_003`）。统一入口 `validateModelWithProvider`：模型存在 → 未禁用（`1_040_001_001`）→ 供应商存在且未禁用（`1_040_000_000` / `1_040_000_001`），同一调用链只查一次模型、一次供应商。
+5. **运行时客户端出口**（非端点，供上游域调用）：`getChatModel`（sessionId 可空；思考参数不绑定客户端，由调用方经 `AiChatUtils#buildChatOptions` 放入每次请求的 ChatOptions）、`getImageModel` / `getMidjourneyApi` / `getArkService`（绘图，校验模型与供应商平台一致 `1_040_005_003`）、`getRerankModel`（校验类型为重排 `1_040_001_003`）、`getOcrModel`（平台不一致抛 `1_040_014_001`）、`getOrCreateVectorStore`（校验类型为嵌入 `1_040_001_003`）。统一入口 `validateModelWithProvider`：模型存在 → 未禁用（`1_040_001_001`）→ 供应商存在且未禁用（`1_040_000_000` / `1_040_000_001`），同一调用链只查一次模型、一次供应商。
 
 ### 错误码（模型）
 
@@ -152,7 +152,7 @@
 
 ## 3. AI 工具（AiToolController）
 
-> 工具 = Spring AI `ToolCallback` 的登记表：`name` 对应容器内 Function Bean 的名字（如 `directory_list`、`weather_query`），供 Agent 绑定后在对话中以 Tool Calling 调用。记录只是元数据（名称、描述、状态），实际的工具执行由 Spring AI 的 `ToolCallbackResolver` 按 Bean 名解析。
+> 工具 = Spring AI `ToolCallback` 的登记表：`name` 对应容器内 Function Bean 的名字（如 `directory_list`），供 Agent 绑定后在对话中以 Tool Calling 调用。记录只是元数据（名称、描述、状态），实际的工具执行由 Spring AI 的 `ToolCallbackResolver` 按 Bean 名解析。
 
 ### 接口表
 

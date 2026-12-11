@@ -220,6 +220,6 @@ Report 模块安全配置，位于 `framework/security/config/`。
 | 1_003_000_000 | GO_VIEW_PROJECT_NOT_EXISTS | GoView 项目不存在 | GoView 域，见 api-goview-project.md |
 | 1_003_000_002~004 | GO_VIEW_SQL_* | GoView SQL 查询加固系列（数据库不支持 / 本地事务 / 行数超限） | GoView 域，见 api-goview-data.md |
 | 1_003_001_000 | UREPORT2_FILE_NOT_EXISTS | UReport2 报表模板不存在 | UReport2 域，见 api-ureport2.md |
-| 1_003_002_000~219 | AJ_* | AJ-Report 域错误码（按小模块分段） | AJ-Report 域，见 api-ajreport.md |
+| 1_003_002_000~279 | AJ_* | AJ-Report 域错误码（按小模块分段） | AJ-Report 域，见 api-ajreport.md |
 
 积木报表集成域未定义错误码；Token 校验失败复用 yudao OAuth2 体系抛出的 `ServiceException`（如 accessToken 无效/过期），由 `GlobalExceptionHandler`（`@Order(0)`，优先于积木默认异常处理器）统一处理。

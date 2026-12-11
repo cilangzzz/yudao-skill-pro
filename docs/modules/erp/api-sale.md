@@ -526,7 +526,7 @@ Item 结构：
 
 **业务逻辑**:
 1. ExcelUtils.read 解析为 ErpSaleOrderItemImportExcelVO 列表。
-2. 调用通用明细解析服务 ErpProductItemImportService.importItems(list)：订单类走税率模式，taxPrice = 产品总价 × 税率 / 100，产品单价为空时取产品采购价；产品条码必填，条码不存在或数量为空记入 failureNames；账面库存按产品汇总查询填充 stockCount。
+2. 调用通用明细解析服务 ErpProductItemImportService.importProductItemList(list)：订单类走税率模式，taxPrice = 产品总价 × 税率 / 100，产品单价为空时取产品采购价；产品条码必填，条码不存在或数量为空记入 failureNames；账面库存按产品汇总查询填充 stockCount。
 
 **错误码**:
 

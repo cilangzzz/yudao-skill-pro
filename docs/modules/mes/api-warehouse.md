@@ -1,6 +1,6 @@
 # 仓库管理接口 (controller/admin/wm)
 
-> MES 仓库管理（wm）域：仓库/库区/库位三级库位体系、到货/发货通知单、采购/领料/生产/销售/外协/杂项/退货等全部出入库单据（主表-行-明细三段式，明细行锁定来源库存）、库存台账与库存事务流水（mes_wm_transaction）、批次/SN 码、条码配置与条码清单、装箱单、转移单、盘点（方案/方案参数/任务/任务行/结果）。所有库存数量变动统一经 MesWmMaterialStockService#updateMaterialStockQuantity 更新台账并写入事务流水。
+> MES 仓库管理（wm）域：仓库/库区/库位三级库位体系、到货/发货通知单、采购/领料/生产/销售/外协/杂项/退货等全部出入库单据（主表-行-明细三段式，明细行锁定来源库存）、库存台账与库存事务流水（mes_wm_transaction）、批次/SN 码、条码配置与条码清单、装箱单、转移单、盘点（方案/方案参数/任务/任务行/结果）。所有库存数量变动统一经 MesWmMaterialStockService#updateMaterialStockQuantityIncr 更新台账并写入事务流水。
 >
 > 本域共 **55 个控制器、359 个端点**，端点清单由 Controller 源码逐一提取（路径、HTTP 方法、权限标识、请求/响应 VO 与源码一致）。
 >
@@ -101,6 +101,8 @@
 | GET | `/mes/wm/barcode-config/get` | 获得条码配置 | `mes:wm-barcode-config:query` | Query 参数 id（Long） | CommonResult<MesWmBarcodeConfigRespVO> |
 | GET | `/mes/wm/barcode-config/page` | 获得条码配置分页 | `mes:wm-barcode-config:query` | MesWmBarcodeConfigPageReqVO | CommonResult<PageResult<MesWmBarcodeConfigRespVO>> |
 
+> 保存时校验 `defaultTemplate`：长度 ≤ 50，仅允许字母、数字、下划线、点、短横线（`^[A-Za-z0-9_.-]*$`），留空表示使用原条码打印。
+
 ## 4. MesWmBarcodeController（管理后台 - MES 条码清单，前缀 `/mes/wm/barcode`）
 
 | 方法 | 路径 | 说明 | 权限标识 | 请求参数 | 响应 |
@@ -113,6 +115,8 @@
 | GET | `/mes/wm/barcode/get-by-business` | 根据业务对象获取条码信息 | `mes:wm-barcode:query` | Query 参数 bizType（Integer）, Query 参数 bizId（Long） | CommonResult<MesWmBarcodeRespVO> |
 | GET | `/mes/wm/barcode/generate-content` | 生成条码内容 | `mes:wm-barcode:query` | Query 参数 bizType（@NotNull(message）, Query 参数 bizCode（@NotBlank(message） | CommonResult<String> |
 | GET | `/mes/wm/barcode/export-excel` | 导出条码清单 Excel | `mes:wm-barcode:export` | MesWmBarcodePageReqVO, HttpServletResponse | Excel 文件流（void） |
+
+> **printTemplateCode 回显**：`get` / `page` / `get-by-business` 三个接口的 `MesWmBarcodeRespVO` 会额外回显 `printTemplateCode`——由 Controller 按条码的业务类型批量查询 `MesWmBarcodeConfigService#getBarcodeConfigListByBizTypes`，取同业务类型下已启用且配置了 `defaultTemplate` 的条码配置的模板编码；未匹配时为空，前端回退原条码打印。该字段是 RespVO 计算字段，不是 `mes_wm_barcode` 表列。
 
 ## 5. MesWmBatchController（管理后台 - MES 批次管理，前缀 `/mes/wm/batch`）
 

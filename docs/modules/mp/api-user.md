@@ -50,7 +50,7 @@
 **业务逻辑**:
 1. 接收分页查询条件，账号编号为必填；`MpUserMapper.selectPage` 实际只对 openid、nickname 做模糊匹配、对 accountId 做精确匹配，ReqVO 中的 unionId 条件未参与查询（源码现状）。
 2. 调用 `MpUserMapper.selectPage` 按条件分页查询粉丝记录。
-3. 通过 `MpUserConvert.convertPage` 将 DO 分页结果转换为 RespVO 分页结果返回。
+3. 通过 `BeanUtils.toBean` 将 DO 分页结果转换为 RespVO 分页结果返回。
 
 ### 1.2 获得公众号粉丝
 
@@ -64,7 +64,7 @@
 
 **业务逻辑**:
 1. 调用 `MpUserMapper.selectById` 按编号查询粉丝记录。
-2. 通过 `MpUserConvert.convert` 将 DO 转换为 RespVO 返回。
+2. 通过 `BeanUtils.toBean` 将 DO 转换为 RespVO 返回。
 
 ## 2. 粉丝维护
 
@@ -113,7 +113,7 @@
 2. 使用 for 循环而非递归调用 `syncUser0`，避免递归出意外导致死循环；每次以 `nextOpenid` 为游标，调用微信 `userList` 流式加载一批粉丝 openid 列表。
 3. 若本批 openid 列表为空，直接返回 null 结束同步。
 4. 将 openid 列表按 100 个一批切分，调用微信 `userInfoList` 批量加载粉丝详细信息。
-5. `batchSaveUser`：按 appId + openid 批量查询数据库中已存在的粉丝，构建 openid 到 DO 的映射；已存在的粉丝逐条 `updateById` 更新，不存在的收集后 `insertBatch` 批量插入。
+5. `saveUserList`：按 appId + openid 批量查询数据库中已存在的粉丝，构建 openid 到 DO 的映射；已存在的粉丝逐条 `updateById` 更新，不存在的收集后 `insertBatch` 批量插入。
 6. 返回微信接口的 `nextOpenid` 作为下一次拉取游标；游标为空表示同步完毕，期间发生 `WxErrorException` 则记录错误日志并终止同步。
 
 **错误码**:

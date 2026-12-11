@@ -19,7 +19,7 @@
 | 字段 | 类型 | 必填 | 校验规则 | 说明 |
 |-----|------|------|---------|------|
 | accountId | Long | 是 | @NotNull | 公众号账号的编号 |
-| name | String | 是 | @NotEmpty | 标签名（继承自 MpTagBaseVO） |
+| name | String | 是 | @NotEmpty | 标签名 |
 
 **响应**: CommonResult&lt;Long&gt;，返回新建标签的数据库编号（id）。
 
@@ -47,7 +47,7 @@
 | 字段 | 类型 | 必填 | 校验规则 | 说明 |
 |-----|------|------|---------|------|
 | id | Long | 是 | @NotNull | 标签编号 |
-| name | String | 是 | @NotEmpty | 标签名（继承自 MpTagBaseVO） |
+| name | String | 是 | @NotEmpty | 标签名 |
 
 **响应**: CommonResult&lt;Boolean&gt;，固定返回 true。
 
@@ -114,7 +114,7 @@
 
 **业务逻辑**:
 1. 按主键 id 从数据库查询 MpTagDO。
-2. 通过 MpTagConvert 转换为 MpTagRespVO 返回；记录不存在时返回 null 数据。
+2. 通过 BeanUtils.toBean 转换为 MpTagRespVO 返回；记录不存在时返回 null 数据。
 
 ### 1.5 获取公众号标签分页
 
@@ -142,7 +142,7 @@
 
 **业务逻辑**:
 1. 按分页条件查询数据库：accountId 精确匹配（eqIfPresent）、name 模糊匹配（likeIfPresent），返回分页结果。
-2. 通过 MpTagConvert 将 MpTagDO 分页结果转换为 MpTagRespVO 分页结果。
+2. 通过 BeanUtils.toBean 将 MpTagDO 分页结果转换为 MpTagRespVO 分页结果。
 
 ## 2. 精简列表与同步
 
@@ -164,7 +164,7 @@
 
 **业务逻辑**:
 1. 查询数据库中全部标签列表（不区分公众号账号）。
-2. 通过 MpTagConvert 转换为 MpTagSimpleRespVO 列表返回。
+2. 通过 BeanUtils.toBean 转换为 MpTagSimpleRespVO 列表返回。
 
 ### 2.2 同步公众号标签
 

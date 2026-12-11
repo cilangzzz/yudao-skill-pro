@@ -7,7 +7,7 @@
 - `/mp/draft` (Controller: MpDraftController)
 - `/mp/free-publish` (Controller: MpFreePublishController)
 
-> 说明：草稿与发布接口不经过本地数据库持久化图文内容，而是直接调用微信 `WxMpService`（通过 `MpServiceFactory` 按账号获取实例）；封面图 `thumbUrl` 从本地素材表 `mp_material`（`MpMaterialService.getMaterialListByMediaId`）回填，解决公众号图片链接无法在后台展示的问题。请求/响应中的 `WxMpAddDraft`、`WxMpDraftArticles`、`WxMpDraftItem`、`WxMpFreePublishItem` 等均为 weixin-java-mp SDK bean，非项目自定义 VO。
+> 说明：草稿与发布接口不经过本地数据库持久化图文内容，而是直接调用微信 `WxMpService`（通过 `MpServiceFactory` 按账号获取实例）；封面图 `thumbUrl` 从本地素材表 `mp_material`（`MpMaterialService.getMaterialListByMediaIds`）回填，解决公众号图片链接无法在后台展示的问题。请求/响应中的 `WxMpAddDraft`、`WxMpDraftArticles`、`WxMpDraftItem`、`WxMpFreePublishItem` 等均为 weixin-java-mp SDK bean，非项目自定义 VO。
 
 ## 1. 草稿管理（MpDraftController）
 
@@ -47,7 +47,7 @@
 **业务逻辑**:
 1. 根据请求的 accountId 通过 `MpServiceFactory.getRequiredMpService` 获取对应公众号的 `WxMpService` 实例（找不到时断言失败）。
 2. 调用微信草稿箱接口 `listDraft`，分页参数由 `PageUtils.getStart(reqVO)` 换算为 offset；微信调用失败抛出 `DRAFT_LIST_FAIL` 并附带微信错误信息。
-3. 收集返回草稿中每条图文的 thumbMediaId，调用 `MpMaterialService.getMaterialListByMediaId` 批量查询本地素材记录。
+3. 收集返回草稿中每条图文的 thumbMediaId，调用 `MpMaterialService.getMaterialListByMediaIds` 批量查询本地素材记录。
 4. 将本地素材的 url 回填到各图文的 thumbUrl 字段。
 5. 组装 `PageResult` 返回（total 为微信端草稿总数）。
 
@@ -182,7 +182,7 @@
 **业务逻辑**:
 1. 根据请求的 accountId 通过 `MpServiceFactory.getRequiredMpService` 获取对应公众号的 `WxMpService` 实例。
 2. 调用微信发布能力接口 `getPublicationRecords` 获取已发布图文列表，分页参数由 `PageUtils.getStart(reqVO)` 换算；微信调用失败抛出 `FREE_PUBLISH_LIST_FAIL` 并附带微信错误信息。
-3. 收集返回图文中的 thumbMediaId，调用 `MpMaterialService.getMaterialListByMediaId` 批量查询本地素材记录。
+3. 收集返回图文中的 thumbMediaId，调用 `MpMaterialService.getMaterialListByMediaIds` 批量查询本地素材记录。
 4. 将本地素材的 url 回填到各图文的 thumbUrl 字段。
 5. 组装 `PageResult` 返回（total 为微信端发布记录总数）。
 

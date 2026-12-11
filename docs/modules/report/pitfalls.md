@@ -77,7 +77,7 @@ if (project == null || !Objects.equals(project.getCreator(), String.valueOf(getL
 
 **原因**: 根 `pom.xml` 的 `<module>yudao-module-report</module>` 与 `yudao-server/pom.xml` 的依赖声明默认都被注释；`application.yaml` 中 `spring.ai.chat.client.enabled=false` 的注释说明：`ChatClient.Builder` 自动配置要求唯一的 ChatModel Bean，而项目会创建多个，ai + report 模块同时引入时会启动报错。
 
-**解决**: 同时打开根 pom 的 `<module>` 与 yudao-server pom 的 `<dependency>` 两处注释；保持 `spring.ai.chat.client.enabled=false` 不要恢复；首次启用还需按上游/官方 SQL 建 `report_go_view_project` 表（含 `tenant_id`，见 1.1）以及积木报表自带的 `jimu_*`、`onl_drag_*` 表（由 starter 官方 SQL 维护，不在本仓库）。集成 UReport2 后还额外需要 `report_ureport_file` 表与 Redis（见第 6 节）；使用 AJ-Report 还需自建 9 张 `report_aj_*` 表与 AJ 菜单权限（见第 7 节）。
+**解决**: 同时打开根 pom 的 `<module>` 与 yudao-server pom 的 `<dependency>` 两处注释；保持 `spring.ai.chat.client.enabled=false` 不要恢复；首次启用还需按上游/官方 SQL 建 `report_go_view_project` 表（含 `tenant_id`，见 1.1）以及积木报表自带的 `jimu_*`、`onl_drag_*` 表（由 starter 官方 SQL 维护，不在本仓库）。集成 UReport2 后还额外需要 `report_ureport_file` 表与 Redis（见第 6 节）；使用 AJ-Report 还需自建 6 张 `report_aj_*` 表与 AJ 菜单权限（见第 7 节）。
 
 ## 4. 功能限制相关
 
@@ -117,9 +117,9 @@ if (project == null || !Objects.equals(project.getCreator(), String.valueOf(getL
 
 ### 5.2 错误码按子域分段，新码在对应段内顺延
 
-**说明**: `ErrorCodeConstants` 目前定义三个子域段：GoView `1_003_000_000~004`（含 SQL 加固后的 DB_NOT_SUPPORTED/TRANSACTION_NOT_SUPPORTED/ROWS_EXCEED）、UReport2 `1_003_001_000`、AJ-Report `1_003_002_000~219`（按小模块再分：通用 000–019、数据源 020–049、数据集 050–089、数据集脚本 090–109、报表 110–129、大屏 130–159、Excel 160–189、分享 190–219）。
+**说明**: `ErrorCodeConstants` 目前定义四个子域段：GoView `1_003_000_000~004`（含 SQL 加固后的 DB_NOT_SUPPORTED/TRANSACTION_NOT_SUPPORTED/ROWS_EXCEED）、UReport2 `1_003_001_000`、AJ-Report `1_003_002_000~279`（按小模块再分：通用 000–019、数据源 020–049、数据集 050–089、数据集脚本 090–109、报表 110–129、大屏 130–159、Excel 160–189、分享 190–219、Word 220–249、PDF 250–279）、AJ 打印模板 `1_003_003_000` 起。
 
-**解决**: 新增功能时按子域在对应段内顺延错误码（GoView 用 `1_003_000_xxx`，UReport2 用 `1_003_001_xxx`，AJ-Report 用 `1_003_002_xxx`；注意避开 system 的 1_002 段与 member 的 1_004 段）。原 `convert/ajreport`、`dal/*`、`service/ajreport` 等占位 `package-info.java` 已被真实代码取代并删除，可直接在对应子包开发。
+**解决**: 新增功能时按子域在对应段内顺延错误码（GoView 用 `1_003_000_xxx`，UReport2 用 `1_003_001_xxx`，AJ-Report 用 `1_003_002_xxx`，打印模板用 `1_003_003_xxx`；注意避开 system 的 1_002 段与 member 的 1_004 段）。原 `convert/ajreport`、`dal/*`、`service/ajreport` 等占位 `package-info.java` 已被真实代码取代并删除，可直接在对应子包开发。
 
 ## 6. UReport2 集成相关
 
@@ -221,21 +221,21 @@ if (project == null || !Objects.equals(project.getCreator(), String.valueOf(getL
 
 ## 7. AJ-Report 集成相关
 
-### 7.1 9 张 report_aj_* 表的生产 DDL 不在种子 SQL
+### 7.1 6 张 report_aj_* 表的生产 DDL 不在种子 SQL
 
 **问题**: 按仓库 `sql/` 初始化数据库后启用 AJ 报表，访问任意 `/admin-api/report/aj/**` 接口报表不存在。
 
-**原因**: `sql/mysql/ruoyi-vue-pro.sql` 只包含 5 个 AJ 字典类型及字典项（`report_aj_data_source_type`、`report_aj_data_set_type`、`report_aj_data_set_transform_type`、`report_aj_report_type`、`report_aj_share_valid_days`），不含 AJ 表的建表语句；表结构唯一来源是测试资源 `yudao-module-report/src/test/resources/sql/create_tables.sql`（H2 方言）。
+**原因**: `sql/mysql/ruoyi-vue-pro.sql` 只包含 5 个 AJ 字典类型及字典项（`report_aj_data_source_type`、`report_aj_data_set_type`、`report_aj_data_set_transform_type`、`report_aj_report_type`（含 screen/excel/word/pdf/print 五项）、`report_aj_share_valid_days`），不含 AJ 表的建表语句；表结构唯一来源是测试资源 `yudao-module-report/src/test/resources/sql/create_tables.sql`（H2 方言）。
 
-**解决**: 启用前参考该测试 DDL（见 [data-model.md](data-model.md) 2.3）自行转换为生产方言建表；每张表都必须含 `tenant_id bigint NOT NULL DEFAULT 0` 列（即使 DO 继承 BaseDO、无 tenantId 字段，租户插件也会追加条件，同 1.1 的坑点）；同时为 AJ 菜单与按钮权限（`report:aj:*`）补齐 `system_menu` 记录并分配角色。
+**解决**: 启用前参考该测试 DDL（见 [data-model.md](data-model.md) 2.3）自行转换为生产方言建表；每张表都必须含 `tenant_id bigint NOT NULL DEFAULT 0` 列（即使 DO 继承 BaseDO、无 tenantId 字段，租户插件也会追加条件，同 1.1 的坑点）；`report_aj_report` 还需按测试 DDL 建 `active_code` 生成列与唯一索引 `uk_report_aj_report_active_code(tenant_id, active_code)`（同租户未删除的编码唯一兜底）；同时为 AJ 菜单与按钮权限（`report:aj:*`）补齐 `system_menu` 记录并分配角色。
 
-### 7.2 AJ 域 8 张表的 DO 继承 BaseDO，但物理表全部含 tenant_id
+### 7.2 AJ 域 5 张表的 DO 继承 BaseDO，但物理表全部含 tenant_id
 
 **问题**: 以为 AJ 域「DO 没有 tenantId 字段」就不需要 `tenant_id` 列，建表后 SQL 报 `Unknown column 'tenant_id'`。
 
-**原因**: 与 `GoViewProjectDO` 同型——`TenantDatabaseInterceptor#computeIgnoreTable` 只对继承 `TenantBaseDO` 或标注 `@TenantIgnore` 的实体放行；AJ 域仅 `AjShareDO`（report_aj_share）继承 `TenantBaseDO`，其余 8 张表的 DO 都继承 `BaseDO`，全部被租户插件追加 `tenant_id` 条件、INSERT 自动补列。
+**原因**: 与 `GoViewProjectDO` 同型——`TenantDatabaseInterceptor#computeIgnoreTable` 只对继承 `TenantBaseDO` 或标注 `@TenantIgnore` 的实体放行；AJ 域仅 `AjShareDO`（report_aj_share）继承 `TenantBaseDO`，其余 5 张表的 DO 都继承 `BaseDO`，全部被租户插件追加 `tenant_id` 条件、INSERT 自动补列。
 
-**解决**: 9 张 `report_aj_*` 物理表统一含 `tenant_id` 列；不要给这 8 个 DO 加 `@TenantIgnore` 或把表名加入 `yudao.tenant.ignore-tables`，否则大屏/数据集/数据源将失去租户隔离。
+**解决**: 6 张 `report_aj_*` 物理表统一含 `tenant_id` 列；不要给这 5 个 DO 加 `@TenantIgnore` 或把表名加入 `yudao.tenant.ignore-tables`，否则大屏/数据集/数据源将失去租户隔离。
 
 ### 7.3 分享令牌安全：token-secret 必须 ≥32 字符，匿名接口不信任请求头租户
 
@@ -245,11 +245,11 @@ if (project == null || !Objects.equals(project.getCreator(), String.valueOf(getL
 
 **解决**: token-secret 通过 `openssl rand -base64 32` 等方式生成足够长的随机值；分享码输错计数与锁定依赖 Redis（`report:aj:share_verify_fail:{shareCode}`，默认输错 5 次锁 600 秒），生产必须保证 Redis 可用。
 
-### 7.4 Excel 导出 PDF 需要服务器中文字体
+### 7.4 Word/PDF/打印输出与 Excel 导出 PDF 都依赖服务器中文字体
 
-**问题**: Excel 报表导出 PDF 报「找不到可用的中文字体」（AJ_EXCEL_PDF_FONT_NOT_FOUND 1_003_002_169）。
+**问题**: Excel 报表导出 PDF、Word 报表导出/打印、PDF 套打导出报「找不到可用的中文字体」（AJ_EXCEL_PDF_FONT_NOT_FOUND 1_003_002_169）。
 
-**原因**: PDFBox 子集嵌入需要带 TrueType 轮廓的字体文件；服务器无中文字体、或配置的字体是 CFF 轮廓（.otf，如 Noto Sans CJK）时不支持。
+**原因**: PDFBox 子集嵌入需要带 TrueType 轮廓的字体文件；服务器无中文字体、或配置的字体是 CFF 轮廓（.otf，如 Noto Sans CJK）时不支持。Word/PDF 报表的服务端 PDF 输出与打印（AjWordPdfWriter/AjPdfWriter）复用 AjPdfFontLoader，同 Excel 导出 PDF 的字体来源。
 
 **解决**: 在服务器安装中文字体，或配置 `yudao.report.ajreport.excel.pdf-font-path` 指向 .ttf/.ttc 文件（如文泉驿微米黑）；不要使用 CFF 轮廓的 .otf。
 
@@ -264,3 +264,9 @@ if (project == null || !Objects.equals(project.getCreator(), String.valueOf(getL
 ### 7.6 登录即可访问的精简接口不得带出敏感字段
 
 **说明**: `data-set/simple-list`（无 query/sampleResult）、`data-set/get-by-code`（无 query/sourceCode/脚本/sampleResult）、`data-source/simple-list`（无 config）三个接口无 `@PreAuthorize`（登录即可访问），只返回最少字段。数据源详情接口的口令与 HTTP 第三方鉴权密钥一律置空返回（修改时需重新输入）。修改这些接口或新增同型接口时，禁止带出连接配置、查询内容、结果样例等敏感字段；数据源的 create/update/test-connection 接口日志已用 `@ApiAccessLog(sanitizeKeys = "config")` 脱敏。
+
+### 7.7 报表版本号共用与删除连带撤销分享
+
+**版本号共用**: 同一张报表的基本信息与设计内容只有一个 `version`（report_aj_report 表），修改基本信息、保存设计都校验并加一。设计器保存后，基本信息编辑页持有的版本号即过期（再提交报「数据已被他人修改」），反之亦然；前端两侧都要在保存成功后用返回的最新版本号刷新。打印模板同表同机制，冲突报 AJ_PRINT_VERSION_CONFLICT（1_003_003_002）。
+
+**删除连带撤销分享**: 逻辑删除报表（delete/delete-list，任一功能域）时会在同一事务内撤销该报表的全部分享（deleteShareListByReportCode），旧分享链接、旧访问令牌之后全部失效；同编码重建的新报表不会恢复旧链接。分享管理页里看到的已删报表分享会随之消失，无需手工清理。

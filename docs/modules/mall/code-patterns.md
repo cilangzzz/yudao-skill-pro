@@ -191,9 +191,9 @@ mall 中 `BrokerageUserMapper` 的 `updatePriceIncr / updatePriceDecr / updateFr
 
 | 子模块 | 错误码前缀 |
 |-------|-----------|
-| product | 1-008-xxx-xxx |
-| trade | 1-011-xxx-xxx |
-| promotion | 1-013-xxx-xxx |
+| product | 1_008_xxx_xxx |
+| trade | 1_011_xxx_xxx |
+| promotion | 1_013_xxx_xxx |
 
 典型错误码示例：
 
@@ -267,7 +267,7 @@ mall 中 `BrokerageUserMapper` 的 `updatePriceIncr / updatePriceDecr / updateFr
 
 | 依赖 | 版本 | 用途 |
 |-----|------|------|
-| MyBatis-Plus | 3.5.17 | ORM 框架，简化数据库操作 |
+| MyBatis-Plus | 3.5.18.1 | ORM 框架，简化数据库操作 |
 | MapStruct | 1.7.0.Beta2 | 对象映射，VO 与 DO 转换（各子模块的 `*Convert` 类共 35 个） |
 | Spring Validation | javax.validation（JSR-303，Spring Boot 2.7 内置 Hibernate Validator） | 参数校验（`@NotNull`、`@InEnum` 等） |
 | Swagger/OpenAPI | springdoc-openapi 1.8.0 | API 文档生成 |

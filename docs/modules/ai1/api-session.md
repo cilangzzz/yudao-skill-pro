@@ -162,8 +162,8 @@
    1. 重新校验会话存在、Agent 对会话用户仍可用（生成可能发生在其他节点）；模型取**会话改选的 modelId 优先**，否则 Agent 默认 provider+model，均需 `validateChatModel` 开启且为对话类型。
    2. 系统指令：Agent 未配置时用默认模板替换 `{agentName}` 占位；开启长期记忆时合入用户在该 Agent 下的记忆（`AiMemoryTool`）。
    3. 工具：各 `AiToolProvider`（Skills、MCP、知识库、联网等）按 Agent 绑定与会话用户装配，单个提供方失败跳过不阻断；`AiToolCallbackRecorder.wrap` 统一记录工具调用（`maxCallsPerReply` 默认 20 达到上限后拒绝继续调用）。
-   4. 消息：系统指令 + `buildHistoryMessages`（按 `history.max-tokens` 默认 24000 的 Token 预算从最早整轮开始丢弃，`maxMessages` 默认 200 限单次查询量；跳过未完成的助手占位；只回放正文分块，思考与工具过程不进上下文）+ 当前提问 + 附件消息（`<Attachment>` 模板，图片附件读取失败抛 SESSION_MESSAGE_IMAGE_READ_FAIL）。
-   5. 思考参数：模型未配置思考为空；档位不适配当前模型时**降级为不思考**不报错（会话切换模型后档位可能失效）。
+   4. 消息：系统指令 + `buildHistoryMessages`（按 `history.max-tokens` 默认 24000 的 Token 预算从最早整轮开始丢弃，`maxMessages` 默认 200 限单次查询量；跳过未完成的助手占位；只回放正文分块，思考与工具过程不进上下文）+ 当前提问 + 附件消息（图片附件一律以 URL 形式作为 `Media` 随消息发送、由供应商读取，不再预下载也不再判断模型图片输入模态；非图片附件读取为文本，`<Attachment>` 模板包裹，单个读取失败跳过）。
+   5. 思考参数：模型未配置思考为空；档位不适配当前模型时**降级为不思考**不报错（会话切换模型后档位可能失效）。思考参数不绑定在 ChatModel 客户端上，随本次请求的 ChatOptions 发送（DeepSeek 族平台整体作为 `DeepSeekChatOptions` 的 extraBody）。
    6. 流式会话：一次生成写一行请求日志（biz_id 指向助手消息，requestId 与 `ai1_request_log.request_id` 一一对应），`AiRequestLogAdvisor` 在 ChatClient 内逐轮采集用量；每 chunk 经 `AiSessionMessagePartBuffer#appendDelta` 增量写入结果流。
    7. 结束后下发 usage 事件（实际模型与 Token 用量）。
 4. **收尾**（finishMessage）：统一「先回填终态、再补 error（可选）、最后 done」；每次写入前 `checkTaskLock` 校验执行锁归属（增量回调可能在模型线程执行，按 worker 线程编号校验），失去执行权的旧 worker 不再改动消息或结果流。
@@ -206,14 +206,14 @@ send-stream / resume-stream 共用同一套事件，事件 **data 均为 JSON �
 
 ---
 
-## 附：本域错误码汇总（AiErrorCodeConstants，1-040-020 段）
+## 附：本域错误码汇总（ErrorCodeConstants，1_040_020 段）
 
 | 错误码 | 说明 | 触发点 |
 |-------|------|--------|
 | 1_040_020_000 | 会话不存在 | `validateSessionMy` 对「会话不存在或非本人」统一抛出（防越权探测），覆盖全部用户侧端点 |
 | 1_040_020_100 | 会话消息不存在 | resume-stream 校验消息不存在或非 assistant 角色时抛出 |
 | 1_040_020_101 | 上一条回复仍在生成中，请稍后再发送 | send-stream 的快速检查与 createRoundMessages 行锁内复查 |
-| 1_040_020_102 | 读取图片附件({})失败，请重新上传后重试 | worker 生成阶段读取图片附件失败 |
+| 1_040_020_102 | 读取图片附件({})失败，请重新上传后重试 | 已定义、当前不再抛出（v2026.12 起图片附件改为 URL Media 直传，不再预下载） |
 | 1_040_020_103 | 当前 Agent 未开启联网搜索 | send-stream 请求 webSearch=true 但 Agent `webSearchEnabled` 非 true |
 
 **关联域错误码**（会话链路向上游传播）：

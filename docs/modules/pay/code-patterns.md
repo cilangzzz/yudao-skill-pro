@@ -52,7 +52,7 @@ public class PayOrderServiceImpl implements PayOrderService {
     @Override
     public Long createOrder(PayOrderCreateReqDTO reqDTO) {
         // 1. 校验 App
-        PayAppDO app = appService.validPayApp(reqDTO.getAppKey());
+        PayAppDO app = appService.validatePayApp(reqDTO.getAppKey());
 
         // 2. 查询是否已存在
         PayOrderDO order = orderMapper.selectByAppIdAndMerchantOrderId(

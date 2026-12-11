@@ -262,7 +262,7 @@ BaseDO（cn.iocoder.yudao.framework.mybatis.core.dataobject）
 | totalRecharge | Integer | total_recharge | 累计充值，单位：分 |
 
 **继承**: BaseDO
-**索引**: 主键 id；(user_id, user_type) 单条查询（selectByUserIdAndType），即钱包的唯一业务定位键；支付下单时 PayOrderController#submit 对当前用户自动注入该钱包。
+**索引**: 主键 id；(user_id, user_type) 单条查询（selectByUserIdAndUserType），即钱包的唯一业务定位键；支付下单时 PayOrderController#submit 对当前用户自动注入该钱包。
 
 #### PayWalletRechargeDO (pay_wallet_recharge)
 

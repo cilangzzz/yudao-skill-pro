@@ -105,22 +105,24 @@ public interface MemberUserMapper extends BaseMapperX<MemberUserDO> {
     // 增加积分：必须用 SQL 自增，不能 setPoint(旧值 + incr)，否则并发会丢失更新
     default void updatePointIncr(Long id, Integer incrCount) {
         Assert.isTrue(incrCount > 0);
-        update(null, new LambdaUpdateWrapper<MemberUserDO>()
-                .setSql(" point = point + " + incrCount)
-                .eq(MemberUserDO::getId, id));
+        LambdaUpdateWrapper<MemberUserDO> lambdaUpdateWrapper = new LambdaUpdateWrapper<MemberUserDO>()
+                .setIncrBy(MemberUserDO::getPoint, incrCount)
+                .eq(MemberUserDO::getId, id);
+        update(null, lambdaUpdateWrapper);
     }
     // 减少积分：incrCount 传负数，额外加 point >= 扣减额 条件，并发下不会扣成负数（返回 0 行）
     default int updatePointDecr(Long id, Integer incrCount) {
         Assert.isTrue(incrCount < 0);
-        return update(null, new LambdaUpdateWrapper<MemberUserDO>()
-                .setSql(" point = point + " + incrCount) // 负数，所以用 + 号
+        LambdaUpdateWrapper<MemberUserDO> lambdaUpdateWrapper = new LambdaUpdateWrapper<MemberUserDO>()
+                .setIncrBy(MemberUserDO::getPoint, incrCount) // 负数，所以使用 setIncrBy
                 .eq(MemberUserDO::getId, id)
-                .ge(MemberUserDO::getPoint, -(long) incrCount));
+                .ge(MemberUserDO::getPoint, -(long) incrCount); // 积分足够才扣减，避免并发扣减为负数；使用 long 避免取反溢出
+        return update(null, lambdaUpdateWrapper);
     }
 }
 ```
 
-> 注意：`updatePointIncr` / `updatePointDecr` 用字符串拼接 `setSql`，入参必须有 `Assert` 校验符号；`setSql` 直接拼进 SQL，不能接收未校验的外部字符串。
+> 注意：`updatePointIncr` / `updatePointDecr` 用框架提供的 `setIncrBy` 自增，入参必须有 `Assert` 校验符号；不要用 `setSql` 字符串拼接数值，避免拼进未校验的外部字符串。
 
 ### 异常处理
 

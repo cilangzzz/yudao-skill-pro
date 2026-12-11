@@ -246,8 +246,9 @@
 
 **业务逻辑**:
 1. 按 ids 查询文件记录列表。
-2. 逐个校验路径合法性，并按各记录的 configId 获取 FileClient，从存储器删除文件。
-3. 批量删除数据库记录。
+2. 先对全部文件逐一校验路径合法性，并按各记录的 configId 获取 FileClient（两阶段：全部校验通过后才执行删除，避免删除了一半才失败）。
+3. 统一从各存储器删除文件。
+4. 批量删除数据库记录。
 
 **错误码**:
 
@@ -277,6 +278,8 @@
 
 > 自定义域名私有桶注意：S3FileClient 初始化时会本地签名一次推导出 presignDomain（服务商 endpoint 域名）；`presignGetUrl` 同时识别 domain 与 presignDomain 开头的 URL 并解码还原对象名，修复了「预签名 URL 入库后二次签名签出不存在对象」的问题（阿里云 OSS、七牛自定义域名场景）。
 
+> S3 上传统一经 `buildPutObjectRequest` 构建请求：byte[] 上传与流式上传（先写本地临时文件再按文件上传，不整体读入内存）行为一致——SVG 等可携带脚本的类型都会设置 `Content-Disposition: attachment`（直链打开时按附件下载，页面中作为图片引用不受影响）。
+
 > 初始化脚本 `sql/mysql/ruoyi-vue-pro.sql` 已内置示例配置 `id=36`「RustFS 存储（示例）」（endpoint/domain 指向本机 9000 端口、PathStyle=true、region=us-east-1），需替换为自己的地址与密钥后使用。
 
 ### 2.1 创建文件配置
@@ -291,14 +294,14 @@
 |-----|------|-----|---------|------|
 | id | Long | 否 | 无 | 编号（更新时必传） |
 | name | String | 是 | @NotNull | 配置名，如 S3 - 阿里云 |
-| storage | Integer | 是 | @NotNull | 存储器，参见 FileStorageEnum 枚举 |
+| storage | Integer | 是 | @NotNull、@InEnum(FileStorageEnum) | 存储器，参见 FileStorageEnum 枚举，取值必须为合法存储器类型 |
 | config | Map&lt;String, Object&gt; | 是 | @NotNull | 存储配置，动态参数以 Map 接收，按 storage 反序列化为对应 FileClientConfig 并做 JSR-303 校验 |
 | remark | String | 否 | 无 | 备注 |
 
 **响应**: CommonResult&lt;Long&gt; —— 配置编号
 
 **业务逻辑**:
-1. 按 storage 从 FileStorageEnum 找到对应配置类，将 Map 先转 JSON 再反序列化为 FileClientConfig，并通过 Validator 校验参数合法性。
+1. 按 storage 从 FileStorageEnum 找到对应配置类，将 Map 先转 JSON 再反序列化为 FileClientConfig，并通过 Validator 校验参数合法性；storage 非法（不在 FileStorageEnum 枚举内）时抛 FILE_CONFIG_STORAGE_INVALID（1_001_006_002）。
 2. master 强制置为 false（新建配置默认非主配置）。
 3. 插入数据库，返回配置编号。
 
@@ -312,7 +315,7 @@
 
 **业务逻辑**:
 1. 校验配置存在，不存在抛 FILE_CONFIG_NOT_EXISTS。
-2. 以数据库中已有记录的 storage 为准，反序列化并校验新的 config 参数。
+2. 存储器 storage 不允许修改，沿用数据库原值（请求中的 storage 被忽略，保证 config 与 storage 类型一致）；以数据库原 storage 反序列化并校验新的 config 参数。
 3. 更新数据库记录。
 4. 清空该配置的 FileClient 缓存；若其为 Master，同时清空 Master 缓存。
 
@@ -321,6 +324,7 @@
 | 错误码 | 说明 |
 |-------|------|
 | 1_001_006_000 | 文件配置不存在 |
+| 1_001_006_002 | 文件配置的存储器({})不合法，存储器不允许修改，请删除后重新创建 |
 
 ### 2.3 更新文件配置为 Master
 

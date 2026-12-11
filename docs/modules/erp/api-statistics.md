@@ -28,7 +28,7 @@
 | monthPrice | BigDecimal | 本月采购金额 |
 | yearPrice | BigDecimal | 今年采购金额 |
 
-**业务逻辑**: 1. 分别计算四个统计区间的起始时间：今日（today 开始）、昨日（yesterday 开始）、本月（month 开始）、今年（year 开始）；2. 每个区间调用 getPurchasePrice(beginTime, endTime)，Service 直接透传至 Mapper；3. SQL 统计 erp_purchase_in 表 in_time 落在 [beginTime, endTime) 内、且 status = 20（已审核，ErpAuditStatus.APPROVE）的 total_price 合计（endTime 为 null 时不设上界），再减去 erp_purchase_return 表 return_time 落在同区间、status = 20 的 total_price 合计，差值即为净采购金额（已审核入库 − 已审核退货）；4. 查询带 tenant_id 租户过滤、deleted = 0 逻辑删除过滤与 status = 20 审核状态过滤；合计使用 `COALESCE(SUM(total_price), 0)` 做空值合并（空合计返回 0），语句末尾追加 `${SqlDialectUtils.fromDual()}` 方言片段（Oracle 输出 FROM DUAL，MySQL/PostgreSQL/SQLServer 为空串），以支持无顶层 FROM 的标量汇总在 Oracle 执行；5. 组装为 ErpPurchaseSummaryRespVO 返回。
+**业务逻辑**: 1. 分别计算四个统计区间的起始时间：今日（today 开始）、昨日（yesterday 开始）、本月（month 开始）、今年（year 开始）；2. 每个区间调用 Service 的 getPurchasePrice(beginTime, endTime)，后者直接透传至 Mapper 的 selectPurchasePrice(beginTime, endTime)；3. SQL 统计 erp_purchase_in 表 in_time 落在 [beginTime, endTime) 内、且 status = 20（已审核，ErpAuditStatus.APPROVE）的 total_price 合计（endTime 为 null 时不设上界），再减去 erp_purchase_return 表 return_time 落在同区间、status = 20 的 total_price 合计，差值即为净采购金额（已审核入库 − 已审核退货）；4. 查询带 tenant_id 租户过滤、deleted = 0 逻辑删除过滤与 status = 20 审核状态过滤；合计使用 `COALESCE(SUM(total_price), 0)` 做空值合并（空合计返回 0），语句末尾追加 `${SqlDialectUtils.fromDual()}` 方言片段（Oracle 输出 FROM DUAL，MySQL/PostgreSQL/SQLServer 为空串），以支持无顶层 FROM 的标量汇总在 Oracle 执行；5. 组装为 ErpPurchaseSummaryRespVO 返回。
 
 ### 1.2 获得采购时间段统计
 
@@ -49,7 +49,7 @@
 | time | String | 时间，格式 yyyy-MM（如 2022-03） |
 | price | BigDecimal | 该月采购金额 |
 
-**业务逻辑**: 1. 从 i = count-1 到 0 倒序遍历，取当前时间往前推 i 个月；2. 对每个月计算月初 beginOfMonth 与月末 endOfMonth 构成统计区间；3. 调用 getPurchasePrice(startTime, endTime) 得到该月净采购金额（口径同 1.1：已审核入库 − 已审核退货，仅统计 status = 20 的单据）；4. time 字段按 NORM_MONTH_PATTERN（yyyy-MM）格式化月初时间；5. 按时间从早到晚的顺序组装列表返回。SQL 的多数据库兼容处理（COALESCE 与 `${SqlDialectUtils.fromDual()}`）与 1.1 相同。
+**业务逻辑**: 1. 从 i = count-1 到 0 倒序遍历，取当前时间往前推 i 个月；2. 对每个月计算月初 beginOfMonth 与月末 endOfMonth 构成统计区间；3. 调用 getPurchasePrice(startTime, endTime)（Service 透传至 Mapper 的 selectPurchasePrice）得到该月净采购金额（口径同 1.1：已审核入库 − 已审核退货，仅统计 status = 20 的单据）；4. time 字段按 NORM_MONTH_PATTERN（yyyy-MM）格式化月初时间；5. 按时间从早到晚的顺序组装列表返回。SQL 的多数据库兼容处理（COALESCE 与 `${SqlDialectUtils.fromDual()}`）与 1.1 相同。
 
 ---
 
@@ -72,7 +72,7 @@
 | monthPrice | BigDecimal | 本月销售金额 |
 | yearPrice | BigDecimal | 今年销售金额 |
 
-**业务逻辑**: 1. 分别计算今日、昨日、本月、今年四个统计区间的起始时间；2. 每个区间调用 getSalePrice(beginTime, endTime)，Service 直接透传至 Mapper；3. SQL 统计 erp_sale_out 表 out_time 落在 [beginTime, endTime) 内、且 status = 20（已审核，ErpAuditStatus.APPROVE）的 total_price 合计（endTime 为 null 时不设上界），再减去 erp_sale_return 表 return_time 落在同区间、status = 20 的 total_price 合计，差值即为净销售金额（已审核销售出库 − 已审核销售退货）；4. 查询带 tenant_id 租户过滤、deleted = 0 逻辑删除过滤与 status = 20 审核状态过滤；合计使用 `COALESCE(SUM(total_price), 0)` 做空值合并（空合计返回 0），语句末尾追加 `${SqlDialectUtils.fromDual()}` 方言片段（Oracle 输出 FROM DUAL，其它数据库为空串）；5. 组装为 ErpSaleSummaryRespVO 返回。
+**业务逻辑**: 1. 分别计算今日、昨日、本月、今年四个统计区间的起始时间；2. 每个区间调用 Service 的 getSalePrice(beginTime, endTime)，后者直接透传至 Mapper 的 selectSalePrice(beginTime, endTime)；3. SQL 统计 erp_sale_out 表 out_time 落在 [beginTime, endTime) 内、且 status = 20（已审核，ErpAuditStatus.APPROVE）的 total_price 合计（endTime 为 null 时不设上界），再减去 erp_sale_return 表 return_time 落在同区间、status = 20 的 total_price 合计，差值即为净销售金额（已审核销售出库 − 已审核销售退货）；4. 查询带 tenant_id 租户过滤、deleted = 0 逻辑删除过滤与 status = 20 审核状态过滤；合计使用 `COALESCE(SUM(total_price), 0)` 做空值合并（空合计返回 0），语句末尾追加 `${SqlDialectUtils.fromDual()}` 方言片段（Oracle 输出 FROM DUAL，其它数据库为空串）；5. 组装为 ErpSaleSummaryRespVO 返回。
 
 ### 2.2 获得销售时间段统计
 
@@ -93,7 +93,7 @@
 | time | String | 时间，格式 yyyy-MM（如 2022-03） |
 | price | BigDecimal | 该月销售金额 |
 
-**业务逻辑**: 1. 从 i = count-1 到 0 倒序遍历，取当前时间往前推 i 个月；2. 对每个月计算月初 beginOfMonth 与月末 endOfMonth 构成统计区间；3. 调用 getSalePrice(startTime, endTime) 得到该月净销售金额（口径同 2.1：已审核销售出库 − 已审核销售退货，仅统计 status = 20 的单据）；4. time 字段按 NORM_MONTH_PATTERN（yyyy-MM）格式化月初时间；5. 按时间从早到晚的顺序组装列表返回。SQL 的多数据库兼容处理（COALESCE 与 `${SqlDialectUtils.fromDual()}`）与 2.1 相同。
+**业务逻辑**: 1. 从 i = count-1 到 0 倒序遍历，取当前时间往前推 i 个月；2. 对每个月计算月初 beginOfMonth 与月末 endOfMonth 构成统计区间；3. 调用 getSalePrice(startTime, endTime)（Service 透传至 Mapper 的 selectSalePrice）得到该月净销售金额（口径同 2.1：已审核销售出库 − 已审核销售退货，仅统计 status = 20 的单据）；4. time 字段按 NORM_MONTH_PATTERN（yyyy-MM）格式化月初时间；5. 按时间从早到晚的顺序组装列表返回。SQL 的多数据库兼容处理（COALESCE 与 `${SqlDialectUtils.fromDual()}`）与 2.1 相同。
 
 ---
 

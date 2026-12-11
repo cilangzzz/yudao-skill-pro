@@ -25,7 +25,7 @@
 | **bpm** | 工作流 | 模型、流程定义、实例、任务、表单、HTTP 请求配置、读写分离服务架构 | 4 | 8 | [docs/modules/bpm/](bpm/README.md) |
 | **iot** | 物联网 | 设备、产品、物模型、规则、OTA、告警、设备影子、产品脚本调试、IoTDB 时序存储、Modbus 接入、OPC UA 双端接入 | 9 | 13 | [docs/modules/iot/](iot/README.md) |
 | **mp** | 公众号 | 账号、用户、消息、素材、菜单、自动回复 | 9 | 13 | [docs/modules/mp/](mp/README.md) |
-| **report** | 报表 | GoView 项目、数据查询、积木报表、UReport2 中国式报表、AJ-Report 大屏/Excel 报表 | 5 | 9 | [docs/modules/report/](report/README.md) |
+| **report** | 报表 | GoView 项目、数据查询、积木报表、UReport2 中国式报表、AJ-Report 大屏/数据报表（Excel/Word/PDF）/打印模板 | 5 | 9 | [docs/modules/report/](report/README.md) |
 | **im** | 即时通讯 | 单聊、群聊、消息收发、撤回、已读、RTC 通话、表情、频道 | 7 | 11 | [docs/modules/im/](im/README.md) |
 | **mes** | 制造执行 | 主数据、排班、设备、工装、生产、质检、仓库 | 8 | 12 | [docs/modules/mes/](mes/README.md) |
 | **wms** | 仓储管理 | 仓库、物料、库存、入库、出库、调拨、盘点 | 4 | 8 | [docs/modules/wms/](wms/README.md) |
@@ -41,8 +41,9 @@
 
 ```
 system (系统管理) ← 几乎所有模块都依赖
+  │   └── 依赖: infra (ConfigApi、WebSocketSenderApi/SseSenderApi 推送)
   │
-  ├── infra (基础设施) ← 大部分模块
+  ├── infra (基础设施) ← 大部分模块（含 system 本身）
   │
   ├── pay (支付) ← mall
   │   └── 依赖: system (用户/租户)
@@ -66,7 +67,7 @@ system (系统管理) ← 几乎所有模块都依赖
   │   └── 依赖: system (租户)
   │
   ├── mp (公众号)
-  │   └── 依赖: system (用户), WxJava SDK
+  │   └── 依赖: system (用户), infra (FileApi 素材上传), WxJava SDK
   │
   ├── im (即时通讯)
   │   └── 依赖: system (用户), infra (文件)
@@ -100,19 +101,19 @@ system (系统管理) ← 几乎所有模块都依赖
 
 | 模块 | 表数量 | 关键表 |
 |-----|--------|--------|
-| system | 18 | admin_user, system_role, system_menu, system_dept, system_tenant |
+| system | 32 | admin_user, system_role, system_menu, system_dept, system_tenant |
 | infra | 16 | infra_file, infra_config, infra_job, infra_api_access_log |
-| pay | 9 | pay_order, pay_refund, pay_wallet, pay_channel |
+| pay | 14 | pay_order, pay_refund, pay_wallet, pay_channel |
 | member | 11 | member_user, member_level, member_point |
-| mall | 12 | product_spu, product_sku, trade_order, promotion_coupon |
-| crm | 20 | crm_customer, crm_contract, crm_business, crm_clue |
+| mall | 49 | product_spu, product_sku, trade_order, promotion_coupon |
+| crm | 21 | crm_customer, crm_contract, crm_business, crm_clue |
 | erp | 33 | erp_purchase_order, erp_sale_order, erp_stock, erp_finance |
-| bpm | 16 | bpm_model, bpm_process_definition, bpm_task (8 自建 + 8 Flowable) |
+| bpm | 8 | bpm_category, bpm_form, bpm_process_definition_info, bpm_user_group（自建 8 张；Flowable 引擎另有 8 张自建表） |
 | iot | 22 | iot_device, iot_product, iot_thing_model |
 | mp | 8 | mp_account, mp_user, mp_message, mp_menu |
-| report | 11 | report_go_view_project, report_ureport_file, report_aj_report, report_aj_data_set, report_aj_data_source |
-| im | 16 | im_private_message, im_group, im_friend, im_channel, im_rtc_call |
-| mes | ~100 | mes_pro_work_order, mes_pro_task, mes_md_item, mes_qc_iqc, mes_wm_material_stock |
+| report | 8 | report_go_view_project, report_ureport_file, report_aj_report, report_aj_data_set, report_aj_data_set_param, report_aj_data_set_transform, report_aj_data_source, report_aj_share |
+| im | 17 | im_private_message, im_group, im_friend, im_channel, im_rtc_call |
+| mes | 133 | mes_pro_work_order, mes_pro_task, mes_md_item, mes_qc_iqc, mes_wm_material_stock |
 | wms | 16 | wms_inventory, wms_receipt_order, wms_shipment_order, wms_item, wms_warehouse |
 | fms | 30 | fms_account_set, fms_voucher, fms_voucher_entry, fms_subject, fms_closing |
 | oa | 48 | oa_announcement, oa_leave_apply, oa_meeting_room_booking, oa_vehicle_apply, oa_mail_message |

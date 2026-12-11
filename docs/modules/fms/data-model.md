@@ -705,7 +705,7 @@ system.AdminUserDO ──< fms_account_user >── fms_account_set（账套，�
 2. **自引用树**：`fms_subject.parent_id`、`fms_subject_template.parent_id` 构成科目树（根节点 parent_id = 0）。
 3. **快照冗余**：分录冗余科目编码/名称；报表 Report 表冗余 Config 表全部展示字段；结账规则冗余科目编码——目的都是历史数据不受主数据后续修改影响。
 4. **JSON 内嵌关系**：辅助核算组合、期初余额辅助拆分、凭证分录辅助核算、结转科目规则均以 JSON 数组内嵌外键（typeId/itemId/subjectId），无物理外键，查询时在 Service 层组装。
-5. **跨模块引用**：仅引用 `system_admin_user`（创建者/审核者/账套成员），fms 不被其他业务模块依赖。
+5. **跨模块引用**：仅引用 `system_users`（创建者/审核者/账套成员），fms 不被其他业务模块依赖。
 
 ## 4. 全部数据表清单
 

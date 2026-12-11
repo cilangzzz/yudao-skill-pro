@@ -60,7 +60,7 @@ ProductFavoriteRespVO 继承 ProductSpuRespVO，即每条记录为「收藏人 u
 3. 收集分页结果中的 `spuId` 集合，调用 `ProductSpuService.getSpuList` 批量查询对应的商品 SPU 信息。
 4. 通过 `ProductFavoriteConvert.convertPage` 将收藏记录（userId）与 SPU 信息拼接为 ProductFavoriteRespVO 分页结果返回。
 
-**错误码**: 该域错误码（前缀 1-008-008）定义于 product 模块 ErrorCodeConstants，由 App 端收藏 / 取消收藏操作触发：
+**错误码**: 该域错误码（前缀 1_008_008）定义于 product 模块 ErrorCodeConstants，由 App 端收藏 / 取消收藏操作触发：
 
 | 错误码 | 说明 |
 |-------|------|

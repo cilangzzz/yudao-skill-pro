@@ -84,7 +84,7 @@
 1. 校验属性项是否存在，不存在抛出 `PROPERTY_NOT_EXISTS`。
 2. 统计其下属性值数量（`getPropertyValueCountByPropertyId`），大于 0 抛出 `PROPERTY_DELETE_FAIL_VALUE_EXISTS`。
 3. 删除属性项记录。
-4. 调用 `productPropertyValueService.deletePropertyValueByPropertyId(id)` 级联删除其下全部属性值。
+4. 调用 `productPropertyValueService.deletePropertyValueListByPropertyId(id)` 级联删除其下全部属性值。
 
 **错误码**:
 
@@ -309,12 +309,12 @@
 | name | String | 属性值名称 |
 
 **业务逻辑**:
-1. 将传入的 propertyId 包装为单元素集合，调用 `getPropertyValueListByPropertyId` 按 propertyId in 条件查询属性值列表。
+1. 将传入的 propertyId 包装为单元素集合，调用 `getPropertyValueListByPropertyIds` 按 propertyId in 条件查询属性值列表。
 2. 仅取 id、name 两个字段组装为精简 `ProductPropertyValueRespVO` 返回。
 
 ---
 
-## 附：本域相关错误码汇总（product 模块 1-008-003 / 1-008-004 段）
+## 附：本域相关错误码汇总（product 模块 1_008_003 / 1_008_004 段）
 
 | 错误码 | 说明 |
 |-------|------|

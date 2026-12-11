@@ -230,7 +230,7 @@ Wrapper 条件优先使用 `LambdaQueryWrapperX` 的方法引用（如 `eq(ImPri
 |---|---|
 | clientMessageId 幂等发送 | 客户端生成 UUID 作为 clientMessageId，服务端通过唯一索引保证幂等，避免网络重试导致重复消息 |
 | 事务感知异步推送 | 使用 afterCommit 回调确保事务提交后再推送消息，避免接收方读到未提交数据 |
-| 已读位点持久化 | 已读游标存在 DB 表 `im_conversation_read`（user_id + conversation_type + target_id 唯一），用「只增不减」的条件 UPDATE（`updateReadMessageIdToLarger`）保证并发下不回退；不要另建 Redis 已读游标（模块 Redis 只用于好友/群成员状态缓存与 RTC 锁） |
+| 已读位点持久化 | 已读游标存在 DB 表 `im_conversation_read`（user_id + conversation_type + target_id 唯一），用「只增不减」的条件 UPDATE（`updateReadMessageIdIfLarger`）保证并发下不回退；不要另建 Redis 已读游标（模块 Redis 只用于好友/群成员状态缓存与 RTC 锁） |
 | 双向好友独立属性 | 每对好友的 2 行记录拥有独立属性，更新时只修改当前用户方向的记录 |
 | 群组角色权限校验 | 通过 ImGroupMemberDO.role 字段判断操作权限，注意权限边界（管理员不可踢管理员） |
 | LiveKit Webhook 安全 | 使用 JWT + SHA256 签名验证 Webhook 请求，不要在未验证签名的情况下处理事件 |

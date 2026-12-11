@@ -34,7 +34,7 @@ cn.iocoder.yudao.framework.mybatis.core.dataobject.BaseDO
 | 集合类型字段 | 仅 `mes_qc_template.types` 使用 `@TableField(typeHandler = IntegerListTypeHandler.class)`，以逗号分隔存储 `List<Integer>` |
 | 枚举/字典引用 | 状态、类型等字段在 javadoc 中以「字典 `DictTypeConstants#XXX`」「枚举 `XXXEnum`」标注取值来源 |
 | 字段表约定 | 下文各 DO 字段表仅列出 `id` 与业务字段，BaseDO 公共列不再重复罗列 |
-| 索引信息来源 | 业务表未在代码中声明索引；单测建表脚本 `yudao-module-mes/src/test/resources/sql/create_tables.sql` 仅覆盖部分表（34 张），生产库以实际 DDL 为准 |
+| 索引信息来源 | 业务表未在代码中声明索引；单测建表脚本 `yudao-module-mes/src/test/resources/sql/create_tables.sql` 仅覆盖部分表（36 张），生产库以实际 DDL 为准 |
 
 ## 2. 各业务域 DO 实体
 
@@ -1468,7 +1468,7 @@ cn.iocoder.yudao.framework.mybatis.core.dataobject.BaseDO
 | contentFormat | String | content_format | 内容格式模板（支持 {BUSINESSCODE} 占位符） |
 | contentExample | String | content_example | 内容样例 |
 | autoGenerateFlag | Boolean | auto_generate_flag | 是否自动生成 |
-| defaultTemplate | String | default_template | 默认打印模板 |
+| defaultTemplate | String | default_template | 默认打印模板编码（长度 ≤ 50，仅允许字母/数字/下划线/点/短横线，留空使用原条码打印） |
 | status | Integer | status | 状态 枚举 CommonStatusEnum |
 | remark | String | remark | 备注 |
 

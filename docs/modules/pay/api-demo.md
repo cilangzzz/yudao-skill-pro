@@ -77,7 +77,7 @@
 2. 若订单已支付：支付单编号相同视为重复回调，直接返回；不同则抛出 DEMO_ORDER_UPDATE_PAID_FAIL_PAY_ORDER_ID_ERROR。
 3. 绑定校验：订单未支付时，回调的 payOrderId 必须与订单绑定的 payOrderId 一致，否则抛出 DEMO_ORDER_UPDATE_PAID_FAIL_PAY_ORDER_ID_ERROR（避免其它支付应用中「相同商户订单编号 + 相同金额」的支付单被用于串单）。
 4. 校验支付单合法性（validatePayOrderPaid）：支付单必须存在（否则 PAY_ORDER_NOT_FOUND）、状态为支付成功、支付金额与订单金额一致、商户订单号与示例订单 id 一致（二次匹配校验）。
-5. 通过 updateByIdAndPayed 携带「未支付」状态条件，乐观更新为已支付（记录支付时间、支付渠道）；更新数为 0 则抛出 DEMO_ORDER_UPDATE_PAID_STATUS_NOT_UNPAID（并发保护）。
+5. 通过 updateByIdAndPayStatus 携带「未支付」状态条件，乐观更新为已支付（记录支付时间、支付渠道）；更新数为 0 则抛出 DEMO_ORDER_UPDATE_PAID_STATUS_NOT_UNPAID（并发保护）。
 
 **错误码**:
 

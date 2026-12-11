@@ -307,7 +307,6 @@ dictDataApi.validateDictDataList("system_user_sex", Collections.singletonList("1
 | spring-boot-starter-security | 2.7.x | 安全框架 |
 | spring-boot-starter-validation | 2.7.x | 参数校验 |
 | spring-boot-starter-cache | 2.7.x | 缓存支持 |
-| mapstruct | 1.7.0.Beta2 | 对象转换 |
 | lombok | 1.18.48 | 代码简化 |
 | hutool-all | 5.8.x | 工具类库 |
 | knife4j-openapi3-spring-boot-starter | 4.5.0 | API 文档 |

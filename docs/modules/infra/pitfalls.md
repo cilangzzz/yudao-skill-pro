@@ -2,7 +2,7 @@
 
 > 使用 infra 模块时的常见问题、易踩坑点和最佳实践。
 
-> 版本提示：当前仓库为 JDK8 分支（revision `2026.10-jdk8-SNAPSHOT`，Spring Boot 2.7.18），代码使用 `javax.servlet` / `javax.annotation` 而非 `jakarta`，阅读源码与二次开发时注意与 Spring Boot 3.x 版本区分。
+> 版本提示：当前仓库为 JDK8 分支（revision `2026.11-jdk8-SNAPSHOT`，Spring Boot 2.7.18），代码使用 `javax.servlet` / `javax.annotation` 而非 `jakarta`，阅读源码与二次开发时注意与 Spring Boot 3.x 版本区分。
 
 infra 模块的特殊性：它既是「平台基础设施」（配置、文件、定时任务、日志、代码生成），又被几乎所有业务模块依赖（`FileApi` 被 system/ai1/mp/oa/pms/fms/report 消费，`ConfigApi` 被 system 消费，`WebSocketSenderApi` 被 system/im/promotion 消费，`SseSenderApi` 被 system 消费）。因此 infra 出问题的影响面是全局的。
 
@@ -73,7 +73,7 @@ infra 模块的特殊性：它既是「平台基础设施」（配置、文件�
 
 **解决**:
 - 理解这是「先外后内」的一致性取舍：宁可有孤儿文件，不能有 DB 记录但物理文件缺失（后者会导致下载 404）。
-- 批量删除 `deleteFileList` 同理：逐个删物理文件成功后统一删记录，中间失败会留下部分删除状态，重试即可收敛。
+- 批量删除 `deleteFileList` 已改为两阶段：先对全部文件校验路径与 FileClient，全部通过后才统一删存储器文件、最后删记录；但「删存储器文件」阶段中途失败仍会留下部分删除状态，重试即可收敛。
 - 运维侧可定期对账：用 `infra_file` 的 `path` + `configId` 反查存储器，清理孤儿对象。
 
 ### 3.2 定时任务的 Quartz 操作不会随 Spring 事务回滚，且受状态机约束
@@ -102,7 +102,7 @@ infra 模块的特殊性：它既是「平台基础设施」（配置、文件�
 
 **问题**: `GET /infra/config/get-value-by-key` 没有 `@PreAuthorize`，任何登录用户都能按 key 查参数值；把敏感信息（如三方密钥）存进参数配置可能被普通用户读取。
 
-**原因**: `ConfigController.getConfigKey` 设计上供前端业务读取参数，仅要求登录；防泄露机制是 `ConfigDO.visible` 字段——`visible = false` 时抛 `CONFIG_GET_VALUE_ERROR_IF_VISIBLE`（1_001_000_004）。
+**原因**: `ConfigController.getConfigValueByKey` 设计上供前端业务读取参数，仅要求登录；防泄露机制是 `ConfigDO.visible` 字段——`visible = false` 时抛 `CONFIG_GET_VALUE_ERROR_IF_VISIBLE`（1_001_000_004）。
 
 **解决**:
 - 敏感配置项必须把「是否可见」设为 false，前端一律不通过该接口获取；敏感配置改走后端读取（`ConfigService.getConfigByKey`）。
@@ -172,20 +172,24 @@ infra 模块的特殊性：它既是「平台基础设施」（配置、文件�
 
 ## 6. 代码生成器相关
 
-### 6.1 同步表结构会「删除重建」有变化的列，且导入/生成有多项硬性前置条件
+### 6.1 同步表结构保留用户配置，仅 javaType 不覆盖；删除列被引用会拒绝同步
 
-**问题**: 在代码生成页面精心调整过字段的查询方式、UI 组件、字典类型后，执行「同步表结构」发现这些配置丢了；导入表时报「表注释未填写/字段注释未填写」；主子表生成时报类名或属性名重复。
+**问题**: 升级前版本的「同步表结构」会删除重建有变化的列，导致页面手工调整的配置丢失——老项目升级后如仍按旧结论操作会误判；同时导入表时报「表注释未填写/字段注释未填写」、主子表生成时报类名或属性名重复的问题依然存在。
 
-**原因**:
-- `CodegenServiceImpl.syncCodegen0` 的同步策略是：只新增不存在的字段；对「有变化」的字段（按 jdbcType / nullable / 是否主键 / 注释 / 位置序号比对，见 `primaryKeyPredicate`）执行先删后插，`CodegenColumnDO` 上的手工调整随删除一起丢失。特别注意：只要改了字段注释（`columnComment`），该列就会被判定为「修改」而被删除重建。
+**现状**（`CodegenServiceImpl.syncCodegen0`，已改为增量同步）:
+- 按列名（columnName）diff 出【新增】【同名】【删除】三组字段。同名列沿用旧编号，仅当库结构属性（dataType / columnComment / nullable / primaryKey / ordinalPosition）有变化时更新这五个属性；javaField、字典、UI 组件等用户配置一律保留。
+- 唯一的例外是 javaType：它可在界面人工修改，且库中未记录导入时的默认值，无法区分默认值与用户配置，因此同步时**永不覆盖**（需要改 javaType 时手动编辑字段）。
+- 字段注释（columnComment）变更仍会触发该列的 update（只更新注释等五个库结构属性，不影响其它配置）。
+- 待删除的列若仍被树表（treeParentColumnId / treeNameColumnId）或子表（subJoinColumnId）配置引用，抛 `CODEGEN_SYNC_DELETE_COLUMN_REFERENCED`（1_001_004_016）拒绝同步，避免配置悬空。
 - `CodegenServiceImpl.validateTableInfo` 要求表注释和每个字段注释非空（这是生成 Swagger 注解的来源）。
 - `CodegenEngine` 生成主子表时做符号归一化（`removePrefix(subTable.getClassName(), upperFirst(moduleName))`），主表与子表归一化后类名重复抛 `CODEGEN_MASTER_TABLE_NAME_DUPLICATE`（1_001_004_013），合并子表字段时属性名重复抛 `CODEGEN_MASTER_TABLE_FIELD_DUPLICATE`（1_001_004_014）；主表还必须已配置子表（`CODEGEN_MASTER_GENERATION_FAIL_NO_SUB_TABLE`）。
 - `DatabaseTableServiceImpl.getTableList0` 默认排除 `ACT_` / `QRTZ_` / `FLW_` 前缀（工作流、Quartz）和含 `$` 的系统表，这些表在「导入表」列表里看不到。
 
 **解决**:
-- 建表 SQL 就写全 `COMMENT`，避免导入后再补；表结构变更后先记下页面手工调整项，同步后再补配，生成前用「预览」确认。
+- 建表 SQL 就写全 `COMMENT`，避免导入后再补；同步会保留页面手工配置（除 javaType），可放心先调整后同步，但数据库新加的列仍是默认配置，生成前用「预览」确认。
 - 多子表场景给子表起不同业务名（如 `ErpStudent` / `InnerStudent`），或调整 `moduleName` 前缀，避免归一化后撞名。
-- 无主键的表导入时框架取第一个字段当主键（`createCodegen0` 中 `columns.get(0).setPrimaryKey(true)`），业务表务必显式定义主键。
+- 无主键的表导入/同步时框架取第一个字段当主键（`columns.get(0).setPrimaryKey(true)`），业务表务必显式定义主键。
+- 树表/子表要删字段时，先在生成配置里改掉对该字段的引用（父字段/名字字段/关联字段），再执行同步。
 - demo 域（`Demo01Contact` 单表 / `Demo02Category` 树表 / `Demo03Student` 主子表 normal、inner、erp 三种风格）是代码生成器的标准产物示例，注意其表前缀是 `yudao_demo01_*` 而非 `infra_`，三个 Student Controller 权限统一为 `infra:demo03-student:*`，可作为新模块生成结果的对照参考。
 
 ## 7. 多数据库方言相关

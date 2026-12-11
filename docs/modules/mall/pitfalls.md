@@ -69,7 +69,7 @@ private TradeOrderUpdateServiceImpl getSelf() {
 
 **问题**: 带 `@TradeOrderLog` 的方法在成功路径会正确写订单操作日志；但如果方法在 `TradeOrderLogUtils.setOrderInfo(...)` 之后抛异常（例如 `cancelOrder0` 里 `tradeOrderHandlers.afterCancelOrder` 抛出），该日志写入被跳过，且 ThreadLocal 中的 orderId/状态残留在线程上。
 
-**原因**: `TradeOrderLogAspect` 的 5 个上下文（USER_ID/USER_TYPE/ORDER_ID/BEFORE_STATUS/AFTER_STATUS/EXTS）是普通 `ThreadLocal`，切面用的是 `@AfterReturning` 而非 `@After`/`@Around`——方法抛异常时增强逻辑不执行，`finally { clear() }` 也就不会运行。Tomcat/Job 线程复用后，下一个走到 `@TradeOrderLog` 方法但没有调用 `setOrderInfo` 的路径，会把残留的 orderId 当作本次日志的订单号写入。
+**原因**: `TradeOrderLogAspect` 的 6 个上下文（USER_ID/USER_TYPE/ORDER_ID/BEFORE_STATUS/AFTER_STATUS/EXTS）是普通 `ThreadLocal`，切面用的是 `@AfterReturning` 而非 `@After`/`@Around`——方法抛异常时增强逻辑不执行，`finally { clear() }` 也就不会运行。Tomcat/Job 线程复用后，下一个走到 `@TradeOrderLog` 方法但没有调用 `setOrderInfo` 的路径，会把残留的 orderId 当作本次日志的订单号写入。
 
 **解决**: 扩展订单操作时遵循现有约定：`@TradeOrderLog` 方法内部在业务更新成功后再调 `TradeOrderLogUtils.setOrderInfo(...)`（参考 `updateOrderPaid` 第 5 步）；如果改造切面，把 `@AfterReturning` 换成 `@After` 并在 `clear()` 中兜底清理，可彻底消除残留。
 
@@ -105,13 +105,13 @@ if (updateCount == 0) {
 
 **原因**: `TradeOrderUpdateServiceImpl.updateOrderItemWhenAfterSaleSuccess` 的流程是：CAS 更新订单项售后状态 → 执行 handler 退还库存/积分 → 累加 `order.refundPrice` 并用 `updateById` 更新 `refundStatus`（先 `isAllOrderItemAfterSaleSuccess` 全查判断）→ `getSelf().cancelOrderByAfterSale(order, orderRefundPrice)`（仅当 `refundPrice >= payPrice` 才取消订单并 `updateById` 改状态，无 CAS）。售后单状态由 `AfterSaleController /update-refunded`（`@PermitAll`，由 pay-module 的 `PayNotifyJob` 回调）驱动，回调按 `merchantRefundId` 是否以 `order-` 开头分流：整单退款（拼团失败取消，`cancelPaidOrder` 里用 `"order-" + orderId`）走 `updatePaidOrderRefunded`，售后退款直接用售后单号走 `updateAfterSaleRefunded`。
 
-**解决**: 理解该链路后再改：订单项售后状态用 CAS（`tradeOrderItemMapper.updateAfterSaleStatus` 旧状态不匹配抛 `ORDER_ITEM_UPDATE_AFTER_SALE_STATUS_FAIL`）；不要把 `cancelOrderByAfterSale` 改成无前置判断的调用；对账时以 `trade_after_sale` 状态 + `trade_order_item.after_sale_status` 双侧核对。
+**解决**: 理解该链路后再改：订单项售后状态用 CAS（`tradeOrderItemMapper.updateAfterSaleStatusByIdAndAfterSaleStatus` 旧状态不匹配抛 `ORDER_ITEM_UPDATE_AFTER_SALE_STATUS_FAIL`）；不要把 `cancelOrderByAfterSale` 改成无前置判断的调用；对账时以 `trade_after_sale` 状态 + `trade_order_item.after_sale_status` 双侧核对。
 
 ### 4.4 优惠券领取限额是"先查后写"，并发可超领
 
 **问题**: 限时限量优惠券在用户秒抢场景下，实际发放数量可能超过 `takeLimitCount`（每人限领）或 `totalCount`（总量）。
 
-**原因**: `CouponServiceImpl.takeCoupon` 的流程是 `removeTakeLimitUser`（先 `couponMapper.selectListByTemplateIdAndUserId` 统计已领数）→ `validateCouponTemplateCanTake`（判断 `takeCount > totalCount` 即已领超过总量才报 `COUPON_TEMPLATE_NOT_ENOUGH`）→ `couponMapper.insertBatch` → `updateCouponTemplateTakeCount(+n)`。全程无锁、无唯一索引兜底，两个并发请求都能通过校验。代码注释里还保留了两个线上案例链接（`validateCouponTemplateCanTake` 中 `https://t.zsxq.com/mElGQ` 等）。
+**原因**: `CouponServiceImpl.takeCoupon` 的流程是 `removeTakeLimitUser`（先 `couponMapper.selectListByTemplateIdAndUserIds` 统计已领数）→ `validateCouponTemplateCanTake`（判断 `takeCount > totalCount` 即已领超过总量才报 `COUPON_TEMPLATE_NOT_ENOUGH`）→ `couponMapper.insertBatch` → `updateCouponTemplateTakeCount(+n)`。全程无锁、无唯一索引兜底，两个并发请求都能通过校验。代码注释里还保留了两个线上案例链接（`validateCouponTemplateCanTake` 中 `https://t.zsxq.com/mElGQ` 等）。
 
 **解决**: 量小接受超领即可（项目现状）；要严格防超领需自行加锁（如 Redis 分布式锁按 templateId）或建 `(template_id, user_id)` 唯一索引配合捕获重复键异常。另外注意 `takeCoupon` 里 `userIds` 集合会被 `removeTakeLimitUser` 原地 `removeIf` 修改，外部复用集合时留意。
 
@@ -159,7 +159,7 @@ if (updateCount == 0) {
 
 **问题**: 回收某张优惠券后，模板的 `takeCount` 没有减 1，排查"领取数与实际发放数不一致"时容易误判为 bug。
 
-**原因**: `CouponServiceImpl.deleteCoupon` 现在先判断 `getCouponTemplate(coupon.getTemplateId()) != null`，模板已被逻辑删除时跳过 `updateCouponTemplateTakeCount(id, -1)`。因为 `updateTakeCount` 对逻辑删除的模板匹配 0 行，基线版本会误抛 `COUPON_TEMPLATE_NOT_ENOUGH`（1_013_004_002）导致删券失败。
+**原因**: `CouponServiceImpl.deleteCoupon` 现在先判断 `getCouponTemplate(coupon.getTemplateId()) != null`，模板已被逻辑删除时跳过 `updateCouponTemplateTakeCount(id, -1)`。因为 `updateTakeCountIncr` 对逻辑删除的模板匹配 0 行，基线版本会误抛 `COUPON_TEMPLATE_NOT_ENOUGH`（1_013_004_002）导致删券失败。
 
 **解决**: 模板已删场景下的计数差值属于预期；回收逻辑不要恢复成无条件回退。
 

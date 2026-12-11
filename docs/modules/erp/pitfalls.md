@@ -24,7 +24,7 @@ public class ErpXxxGlobalDO extends BaseDO { ... }
 
 **问题**: 统计接口（`ErpPurchaseStatisticsMapper.xml` / `ErpSaleStatisticsMapper.xml`）在异步线程、定时任务等无租户上下文的场景下租户过滤整体缺失；且租户号经 `${}` 字符串拼接，不走预编译。
 
-**原因**: `getPurchasePrice` 等语句手写了
+**原因**: `selectPurchasePrice` 等语句手写了
 
 ```xml
 <if test="@cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder@getTenantId() != null">
@@ -52,7 +52,7 @@ public class ErpXxxGlobalDO extends BaseDO { ... }
 
 **问题**: 并发审核出入库时，`erp_stock_record.total_count`（变动后结存）与真实库存不一致；同产品同仓库首次入库并发时可能产生两条 `erp_stock` 行，之后 `selectOne` 抛 `TooManyResultsException`。
 
-**原因**: `ErpStockServiceImpl#updateStockCountIncrement` 先 `selectByProductIdAndWarehouseId` 读旧值、在 Java 内存校验 `stock.getCount().add(count) < 0`，再执行 `ErpStockMapper#updateCountIncrement`（带 `count >= abs` 条件的原子 UPDATE，不足时 updateCount=0 抛 `STOCK_COUNT_NEGATIVE2`）——扣减本身有 DB 条件兜底，但方法返回的"最新库存"是 `stock.getCount().add(count)`（旧读数 + 变更数，代码注释自认"此时不好去查询最新库存"），并发下经 `ErpStockRecordServiceImpl#createStockRecord` 写入台账的结存失真；`stock == null` 分支直接 insert，若 `erp_stock` 无 `(product_id, warehouse_id)` 唯一索引则并发首插重复。
+**原因**: `ErpStockServiceImpl#updateStockCountIncr` 先 `selectByProductIdAndWarehouseId` 读旧值、在 Java 内存校验 `stock.getCount().add(count) < 0`，再执行 `ErpStockMapper#updateCountIncr`（带 `count >= abs` 条件的原子 UPDATE，不足时 updateCount=0 抛 `STOCK_COUNT_NEGATIVE2`）——扣减本身有 DB 条件兜底，但方法返回的"最新库存"是 `stock.getCount().add(count)`（旧读数 + 变更数，代码注释自认"此时不好去查询最新库存"），并发下经 `ErpStockRecordServiceImpl#createStockRecord` 写入台账的结存失真；`stock == null` 分支直接 insert，若 `erp_stock` 无 `(product_id, warehouse_id)` 唯一索引则并发首插重复。
 
 **解决**: `erp_stock` 必须建 `(product_id, warehouse_id)` 唯一索引，insert 冲突时捕获异常重查；台账结存改为 UPDATE 成功后同事务回读 `count`（`SELECT count FROM erp_stock WHERE id = #{id}`），不要用内存计算值。
 
@@ -75,9 +75,9 @@ warehouseMapper.updateDefaultStatusAtomically(id);
 
 **问题**: 仅出现在库存调拨单（`erp_stock_move_item`）中、或已有 `erp_stock`/`erp_stock_record` 记录的产品仍可被删除，相关记录悬空；后续相关操作在抛业务异常时先抛 `NullPointerException`（500），掩盖真实错误。
 
-**原因**: `ErpProductServiceImpl#deleteProduct` 依次校验采购订单/采购入库/采购退货/销售订单/销售出库/销售退货/其它入库/其它出库/库存盘点**九类**明细引用（对应错误码 1_030_500_002~010），但未校验 `erp_stock_move_item`、`erp_stock`、`erp_stock_record` 三类库存域数据；而 `ErpStockServiceImpl#updateStockCountIncrement` 的库存不足提示 `productService.getProduct(productId).getName()`、`ErpPurchaseOrderServiceImpl#updatePurchaseOrderInCount` 的超量提示同理，产品被逻辑删除后 `selectById` 返回 null 直接 `.getName()` NPE。
+**原因**: `ErpProductServiceImpl#deleteProduct` 依次校验采购订单/采购入库/采购退货/销售订单/销售出库/销售退货/其它入库/其它出库/库存盘点**九类**明细引用（对应错误码 1_030_500_002~010），但未校验 `erp_stock_move_item`、`erp_stock`、`erp_stock_record` 三类库存域数据；而 `ErpStockServiceImpl#updateStockCountIncr` 的库存不足提示 `productService.getProduct(productId).getName()`、`ErpPurchaseOrderServiceImpl#updatePurchaseOrderInCount` 的超量提示同理，产品被逻辑删除后 `selectById` 返回 null 直接 `.getName()` NPE。
 
-**解决**: `deleteProduct` 补齐对调拨明细、`erp_stock`、`erp_stock_record` 的 `selectCount` 校验（参照已有的九类写法，并新增错误码）；错误消息拼接处改为判空或统一走 `validProductList`。
+**解决**: `deleteProduct` 补齐对调拨明细、`erp_stock`、`erp_stock_record` 的 `selectCount` 校验（参照已有的九类写法，并新增错误码）；错误消息拼接处改为判空或统一走 `validateProductList`。
 
 ### 4.2 仓库/客户/供应商/结算账户删除无任何引用校验
 
@@ -91,7 +91,7 @@ warehouseMapper.updateDefaultStatusAtomically(id);
 
 **问题**: 单据数量/金额回写处用 `BigDecimal.equals` 比较，`1.0` 与 `1.00`（scale 不同）被判为不等，导致"全部入库/退货/收款完成"的回写判定失效——明细实际已收/已发完毕，订单项累计字段却不会置为完成态。
 
-**原因**: `BigDecimal.equals` 同时比较数值与 scale（`new BigDecimal("1.0").equals(new BigDecimal("1.00"))` 为 false）；乘除计算产出的金额 scale 各不相同。v2026.11 已在 6 处由 `equals` 改为 `compareTo(...) == 0`：采购订单 inCount/returnCount 回写（`ErpPurchaseOrderServiceImpl` 196/216 行）、销售订单 outCount/returnCount 回写（`ErpSaleOrderServiceImpl` 208/228 行）、销售出库收款价回写（`ErpSaleOutServiceImpl` 201 行）、销售退货退款价回写（`ErpSaleReturnServiceImpl` 201 行）。
+**原因**: `BigDecimal.equals` 同时比较数值与 scale（`new BigDecimal("1.0").equals(new BigDecimal("1.00"))` 为 false）；乘除计算产出的金额 scale 各不相同。v2026.11 已在 6 处由 `equals` 改为 `compareTo(...) == 0`：采购订单 inCount/returnCount 回写（`ErpPurchaseOrderServiceImpl` 207/227 行）、销售订单 outCount/returnCount 回写（`ErpSaleOrderServiceImpl` 219/239 行）、销售出库收款价回写（`ErpSaleOutServiceImpl` 207 行）、销售退货退款价回写（`ErpSaleReturnServiceImpl` 207 行）。
 
 **解决**: 写代码时金额/数量相等判断一律使用 `compareTo(...) == 0`（或 `compareTo(...) > 0 / < 0`），不要使用 `equals`；新增代码 review 时把 `BigDecimal.equals` 当作明确缺陷处理。
 
@@ -101,7 +101,7 @@ warehouseMapper.updateDefaultStatusAtomically(id);
 
 **问题**: 单据的创建、审核/反审核、删除全无操作日志，库存变动的"谁在什么时候审的"无法追溯；审核状态只有"未审核(10)/已审核(20)"两态。
 
-**原因**: `enums/LogRecordConstants` 是**空接口**（未定义任何常量），全模块 grep 不到一处 `@LogRecord`，10+ 个 ServiceImpl（`ErpPurchaseOrderServiceImpl`、`ErpStockInServiceImpl`、`ErpStockCheckServiceImpl`、`ErpFinancePaymentServiceImpl` 等）顶部均留有 `// TODO 芋艿：记录操作日志`；`ErpAuditStatus` 类上 TODO 注明未来接入工作流补充"待提交/审核不通过"等状态。各单据审核入口统一用 `updateByIdAndStatus(id, oldStatus, ...)` 乐观锁做并发防护（这点是对的），但状态流转之外没有审计。
+**原因**: `enums/LogRecordConstants` 是**空接口**（未定义任何常量），全模块 grep 不到一处 `@LogRecord` 注解（v2026.11 清理 TODO 时，Service 实现类中原有的 `// TODO 芋艿：记录操作日志` 注释已被一并移除，但操作日志能力本身仍未接入，功能缺口不变）。审核状态机仍只有 `ErpAuditStatus` 的 PROCESS/APPROVE 两态（原"未来接入 BPM 工作流补充待提交/审核不通过状态"的规划随 TODO 清理失去代码锚点）。各单据审核入口统一用 `updateByIdAndStatus(id, oldStatus, ...)` 乐观锁做并发防护（这点是对的），但状态流转之外没有审计。
 
 **解决**: 接入 `yudao-spring-boot-starter-biz-operatelog`，为 `createXxx`/`updateXxxStatus`/`deleteXxx` 补 `@LogRecord` 注解并填充 `LogRecordConstants`；扩展 `ErpAuditStatus` 前同步字典 `erp_audit_status` 与前端状态映射。
 
@@ -156,7 +156,7 @@ warehouseMapper.updateDefaultStatusAtomically(id);
 
 **问题**: 升级后采购/销售统计（`summary` 与 `time-summary`）金额比旧版本小；单据审核后再反审核会从统计中消失；需要"全部单据"口径的看板/对账与接口对不上。
 
-**原因**: `ErpPurchaseStatisticsMapper.xml` 的 `getPurchasePrice` 与 `ErpSaleStatisticsMapper.xml` 的 `getSalePrice` 中，入库（出库）子查询与退货子查询均新增 `AND status = 20`（`ErpAuditStatus.APPROVE`，已审核）。未审核（10）单据不再计入，反审核回到 10 后从统计中剔除；四个统计端点（含逐月趋势）复用同一 SQL，故金额均随审批状态口径变化。
+**原因**: `ErpPurchaseStatisticsMapper.xml` 的 `selectPurchasePrice` 与 `ErpSaleStatisticsMapper.xml` 的 `selectSalePrice` 中，入库（出库）子查询与退货子查询均新增 `AND status = 20`（`ErpAuditStatus.APPROVE`，已审核）。未审核（10）单据不再计入，反审核回到 10 后从统计中剔除；四个统计端点（含逐月趋势）复用同一 SQL，故金额均随审批状态口径变化。
 
 **解决**: 使用统计接口时按"仅已审核"理解口径，前端看板数字跳变属预期；需要包含未审核单据的全量统计时，另写查询，不能只看该接口。
 
@@ -174,7 +174,7 @@ warehouseMapper.updateDefaultStatusAtomically(id);
 
 **问题**: 12 组导入端点（`GET /get-import-template` + `POST /import`）表面上形态一致，实际返回语义完全不同，前端与集成方按同一套逻辑处理会出错。
 
-**原因**: ① 基础资料导入（product/product-category/product-unit/supplier/customer/warehouse）走各 Service 的 `importXxxList(list, updateSupport)`，**真实写库**，返回 `createNames` / `updateNames` / `failureNames`；② 单据明细导入（purchase-order/sale-order/stock-in/stock-out/stock-move/stock-check）统一走 `ErpProductItemImportService.importItems(list)`，**不写库**，只返回 `rows`（`ErpProductItemImportRespVO` 列表）供前端回填明细表单，创建仍要走原有的 create/update 接口；接口签名上的 `updateSupport` 参数被接受但明细导入实际未使用。
+**原因**: ① 基础资料导入（product/product-category/product-unit/supplier/customer/warehouse）走各 Service 的 `importXxxList(list, updateSupport)`，**真实写库**，返回 `createNames` / `updateNames` / `failureNames`；② 单据明细导入（purchase-order/sale-order/stock-in/stock-out/stock-move/stock-check）统一走 `ErpProductItemImportService.importProductItemList(list)`，**不写库**，只返回 `rows`（`ErpProductItemImportRespVO` 列表）供前端回填明细表单，创建仍要走原有的 create/update 接口；接口签名上的 `updateSupport` 参数被接受但明细导入实际未使用。
 
 **解决**: 前端对明细导入返回值取 `rows` 渲染表格、`failureNames` 提示失败行；不要期待明细导入产生数据落库。判断依据见 `ErpProductItemImportServiceImpl` 中的 `taxMode/checkMode/moveMode/singleWarehouse` 类型分支。
 

@@ -406,7 +406,7 @@ items（ErpFinancePaymentRespVO.Item）：
 | accountId | Long | 否 | | 结算账户编号 |
 | status | Integer | 否 | | 付款状态 |
 | remark | String | 否 | | 备注 |
-| bizNo | String | 否 | | 业务编号（按关联单号模糊匹配；空白字符串不会触发对明细表的 left join，v2026.11 修复：此前 bizNo="" 会走 join + 空值等值条件导致搜索结果异常） |
+| bizNo | String | 否 | | 业务编号（按关联单号**精确匹配** `eq`，非模糊查询；空白字符串不会触发对明细表的 left join，v2026.11 修复：此前 bizNo="" 会走 join + 空值等值条件导致搜索结果异常） |
 
 **响应**: CommonResult&lt;PageResult&lt;ErpFinancePaymentRespVO&gt;&gt;，结构同 2.5。
 
@@ -645,7 +645,7 @@ items（ErpFinanceReceiptRespVO.Item）：
 | accountId | Long | 否 | | 收款账户编号 |
 | status | Integer | 否 | | 收款状态 |
 | remark | String | 否 | | 备注 |
-| bizNo | String | 否 | | 业务编号（按关联单号模糊匹配；空白字符串不会触发对明细表的 left join，v2026.11 修复，同付款单） |
+| bizNo | String | 否 | | 业务编号（按关联单号**精确匹配** `eq`，非模糊查询；空白字符串不会触发对明细表的 left join，v2026.11 修复，同付款单） |
 
 **响应**: CommonResult&lt;PageResult&lt;ErpFinanceReceiptRespVO&gt;&gt;，结构同 3.5。
 

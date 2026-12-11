@@ -62,7 +62,7 @@ public interface ErpPurchaseOrderService {
     // 基础CRUD
     Long createPurchaseOrder(ErpPurchaseOrderSaveReqVO createReqVO);
     void updatePurchaseOrder(ErpPurchaseOrderSaveReqVO updateReqVO);
-    void deletePurchaseOrder(List<Long> ids);
+    void deletePurchaseOrderList(List<Long> ids);
     ErpPurchaseOrderDO getPurchaseOrder(Long id);
     PageResult<ErpPurchaseOrderDO> getPurchaseOrderPage(ErpPurchaseOrderPageReqVO pageReqVO);
 
@@ -212,17 +212,17 @@ public interface ErpPurchaseOrderMapper extends BaseMapperX<ErpPurchaseOrderDO> 
 @Mapper
 public interface ErpStockMapper extends BaseMapperX<ErpStockDO> {
 
-    default int updateCountIncrement(Long id, BigDecimal count, boolean negativeEnable) {
+    default int updateCountIncr(Long id, BigDecimal count, boolean negativeEnable) {
         LambdaUpdateWrapper<ErpStockDO> updateWrapper = new LambdaUpdateWrapper<ErpStockDO>()
                 .eq(ErpStockDO::getId, id);
         if (count.compareTo(BigDecimal.ZERO) > 0) {
-            updateWrapper.setSql("count = count + " + count);
+            updateWrapper.setIncrBy(ErpStockDO::getCount, count);
         } else if (count.compareTo(BigDecimal.ZERO) < 0) {
             // 不允许负库存时，附加 count >= 扣减量 条件；更新行数为 0 即库存不足
             if (!negativeEnable) {
                 updateWrapper.ge(ErpStockDO::getCount, count.abs());
             }
-            updateWrapper.setSql("count = count - " + count.abs());
+            updateWrapper.setDecrBy(ErpStockDO::getCount, count.abs());
         }
         return update(null, updateWrapper);
     }
@@ -316,13 +316,13 @@ NEW_TYPE_CANCEL(91, "新业务类型（作废）")
 ```
 
 2. **创建业务单据**：参考采购入库/销售出库创建对应的业务单据。
-3. **在业务审核时创建库存记录**：`ErpStockRecordService` 只提供 `createStockRecord()`（无删除/回滚方法）。审核通过时以正数数量 + 正向 bizType 创建记录；反审核时以负数数量 + 对应的「作废」bizType 再创建一条记录来冲销，二者都会经过 `ErpStockService#updateStockCountIncrement` 实际增减 `erp_stock`。
+3. **在业务审核时创建库存记录**：`ErpStockRecordService` 只提供 `createStockRecord()`（无删除/回滚方法）。审核通过时以正数数量 + 正向 bizType 创建记录；反审核时以负数数量 + 对应的「作废」bizType 再创建一条记录来冲销，二者都会经过 `ErpStockService#updateStockCountIncr` 实际增减 `erp_stock`。
 
 ### 最佳实践
 
 - **单据状态管理**：所有业务单据使用 `ErpAuditStatus` 枚举管理状态——`PROCESS(10)` 未审核/审核中、`APPROVE(20)` 已审核；状态变更需要校验前置状态和关联数据。
 - **主子表更新**：使用 `diffList` 方法对比新旧数据，分别处理新增、修改、删除的子表记录；批量操作使用 `insertBatch`、`updateBatch`、`deleteByIds`。
-- **库存操作**：使用 `updateCountIncrement` 增量更新库存，通过乐观锁避免并发问题；每次库存变动都创建 `stock_record` 记录。
+- **库存操作**：使用 `updateCountIncr` 增量更新库存，通过乐观锁避免并发问题；每次库存变动都创建 `stock_record` 记录。
 - **单据号生成**：使用 `ErpNoRedisDAO.generate()` 生成唯一单据号，格式：前缀 + yyyyMMdd + 6 位自增序号，基于 Redis 保证分布式唯一性。
 - **数据关联查询**：分页查询时批量查询关联数据，使用 `convertMap`、`convertMultiMap` 构建映射，避免 N+1 查询问题。
 
@@ -412,7 +412,7 @@ cn.iocoder.yudao.module.erp
 
 ### 设计原则补充
 
-- **库存增量更新**：库存变动一律采用 `ErpStockMapper.updateCountIncrement` 增量更新（`count = count + 变动量` 的原子 SQL），不允许负库存时通过附加 `count >= 扣减量` 条件实现乐观锁，避免并发下的超扣（示例见上文 DAL 层）。
+- **库存增量更新**：库存变动一律采用 `ErpStockMapper.updateCountIncr` 增量更新（MyBatis-Plus 的 `setIncrBy`/`setDecrBy`，生成 `count = count + 变动量` 的原子 SQL），不允许负库存时通过附加 `count >= 扣减量` 条件实现乐观锁，避免并发下的超扣（示例见上文 DAL 层）。
 - **单据号生成器**：基于 Redis 的分布式单据号生成（`ErpNoRedisDAO`），格式为「前缀 + yyyyMMdd + 6 位自增序号」，保证分布式环境下单据号的唯一性与有序性。
 - **审核权限控制与关联校验的落地方式**：已审核单据不可修改/删除，需反审核后才能操作；单据间的关联关系（如订单 → 入库 → 退货）在删除/反审核时通过查询下游单据是否存在进行校验，订单项上的 `inCount`/`outCount`/`returnCount` 累计字段用于数量联动控制。
 

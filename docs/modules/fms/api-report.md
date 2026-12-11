@@ -15,8 +15,8 @@
 | 字段 | 类型 | 必填 | 校验规则 | 说明 |
 |-----|------|------|---------|------|
 | accountSetId | Long | 是 | @NotNull | 账套编号 |
-| startMonth | String | 是 | @NotNull、@Pattern(`\d{4}-(0[1-9]|1[0-2])`) | 开始会计期间，格式如 `2026-08` |
-| endMonth | String | 是 | @NotNull、@Pattern(`\d{4}-(0[1-9]|1[0-2])`) | 结束会计期间 |
+| startMonth | String | 是 | @NotNull、@Pattern(`\d{4}-(0[1-9]\|1[0-2])`) | 开始会计期间，格式如 `2026-08` |
+| endMonth | String | 是 | @NotNull、@Pattern(`\d{4}-(0[1-9]\|1[0-2])`) | 结束会计期间 |
 
 三大报表公式维护接口共用 **FmsReportFormulaUpdateReqVO**：
 
@@ -328,8 +328,8 @@ UnmappedSubject 结构：
 | 字段 | 类型 | 必填 | 校验规则 | 说明 |
 |-----|------|------|---------|------|
 | accountSetId | Long | 是 | @NotNull | 账套编号 |
-| startMonth | String | 是 | @NotNull、@Pattern(`\d{4}-(0[1-9]|1[0-2])`) | 开始会计期间 |
-| endMonth | String | 是 | @NotNull、@Pattern(`\d{4}-(0[1-9]|1[0-2])`) | 结束会计期间 |
+| startMonth | String | 是 | @NotNull、@Pattern(`\d{4}-(0[1-9]\|1[0-2])`) | 开始会计期间 |
+| endMonth | String | 是 | @NotNull、@Pattern(`\d{4}-(0[1-9]\|1[0-2])`) | 结束会计期间 |
 | items | List&lt;Item&gt; | 是 | @NotEmpty、@Valid（嵌套校验） | 现金流量表项目 |
 
 Item 结构：
